@@ -11,7 +11,8 @@ langgraph>=0.2
 # --- Data layer ---
 sqlalchemy>=2.0
 alembic>=1.13
-pg8000>=1.31                 # pure-Python Postgres driver (psycopg's DLLs are blocked by App Control)
+asyncpg>=0.29                # async Postgres driver (psycopg's DLLs are blocked by App Control here)
+greenlet>=3                  # SQLAlchemy asyncio bridge
 geoalchemy2>=0.15
 redis>=5.0
 arq>=0.26                    # background jobs on Redis

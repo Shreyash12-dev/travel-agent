@@ -63,7 +63,7 @@ def test_settings_defaults_and_flags() -> None:
         "http://localhost:5173",
         "http://localhost:8081",
     ]
-    assert s.database_url.startswith("postgresql+pg8000://")
+    assert s.database_url.startswith("postgresql+asyncpg://")
     with pytest.raises(ValueError, match="unknown model"):
         s.use_stub("weather")
 

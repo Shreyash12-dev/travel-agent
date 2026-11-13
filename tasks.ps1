@@ -1,12 +1,12 @@
 # PowerShell task runner (Windows equivalent of the Makefile).
-# Usage: .\tasks.ps1 <task>    tasks: run, test, lint, check, schemas, seed, demo
+# Usage: .\tasks.ps1 <task>    tasks: run, test, lint, check, schemas, seed, demo, migrate, makemigration
 #
 # Smart App Control blocks the .exe launchers inside .venv (pip.exe, pytest.exe, uvicorn.exe ...),
 # so every tool is run as a module through the venv's python.exe: python -m <tool>.
 
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("run", "test", "lint", "check", "schemas", "seed", "demo", "install")]
+    [ValidateSet("run", "test", "lint", "check", "schemas", "seed", "demo", "install", "migrate", "makemigration")]
     [string]$Task = "check"
 )
 
@@ -39,6 +39,11 @@ switch ($Task) {
         Invoke-Step "pytest" @("-m", "pytest", "-q")
     }
     "schemas" { Invoke-Step "export contracts" @("scripts/export_schemas.py") }
+    "migrate" { Invoke-Step "alembic upgrade head" @("-m", "alembic", "upgrade", "head") }
+    "makemigration" {
+        $msg = if ($args.Count -gt 0) { $args[0] } else { "auto" }
+        Invoke-Step "alembic revision" @("-m", "alembic", "revision", "--autogenerate", "-m", $msg)
+    }
     "seed"    { Invoke-Step "seed_db" @("scripts/seed_db.py") }
     "demo"    { Invoke-Step "run_demo" @("scripts/run_demo.py") }
 }

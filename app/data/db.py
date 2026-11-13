@@ -1,14 +1,24 @@
-"""PostgreSQL / PostGIS access: one SQLAlchemy engine per URL and a health check."""
+"""PostgreSQL / PostGIS access (asyncpg).
+
+The engine lives on app.state for the app's lifetime (created in main.py's lifespan, disposed on
+shutdown) so that one pool belongs to one event loop. Handlers get a session through get_session.
+"""
 
 from __future__ import annotations
 
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from functools import lru_cache
 
-from sqlalchemy import Engine, create_engine, text
-
-from app.core.config import get_settings
+from fastapi import Request
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.pool import NullPool
 
 
 @dataclass(frozen=True)
@@ -18,28 +28,38 @@ class CheckResult:
     error: str | None = None
 
 
-@lru_cache(maxsize=4)
-def get_engine(url: str | None = None) -> Engine:
-    """Engine with pre-ping (drops dead pooled connections) and a short connect timeout."""
-    return create_engine(
-        url or get_settings().database_url,
-        pool_pre_ping=True,
-        pool_size=5,
-        max_overflow=5,
-        connect_args={"timeout": 2},  # pg8000 connect timeout in seconds
-    )
+def make_engine(url: str, *, pooled: bool = True) -> AsyncEngine:
+    """Pre-ping drops dead pooled connections; pooled=False gives a throwaway engine for scripts."""
+    kwargs: dict[str, object] = {"connect_args": {"timeout": 2}, "pool_pre_ping": True}
+    if pooled:
+        kwargs.update(pool_size=5, max_overflow=5)
+    else:
+        kwargs["poolclass"] = NullPool
+    return create_async_engine(url, **kwargs)
 
 
-def check_postgres(url: str | None = None) -> CheckResult:
-    """SELECT 1 against Postgres; never raises."""
+def make_sessionmaker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
+    return async_sessionmaker(engine, expire_on_commit=False)
+
+
+async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
+    """FastAPI dependency: one session per request from the app's sessionmaker."""
+    sessionmaker: async_sessionmaker[AsyncSession] = request.app.state.sessionmaker
+    async with sessionmaker() as session:
+        yield session
+
+
+async def check_postgres(engine: AsyncEngine) -> CheckResult:
+    """SELECT 1 through the app's engine; never raises."""
     started = time.perf_counter()
     try:
-        with get_engine(url).connect() as conn:
-            conn.execute(text("SELECT 1"))
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
         return CheckResult(True, int((time.perf_counter() - started) * 1000))
     except Exception as exc:  # noqa: BLE001 - health check reports, never raises
-        return CheckResult(False, int((time.perf_counter() - started) * 1000), _short(exc))
+        return CheckResult(False, int((time.perf_counter() - started) * 1000), short_error(exc))
 
 
-def _short(exc: Exception) -> str:
-    return f"{type(exc).__name__}: {str(exc).splitlines()[0][:200]}"
+def short_error(exc: BaseException) -> str:
+    first_line = str(exc).splitlines()[0][:200] if str(exc) else ""
+    return f"{type(exc).__name__}: {first_line}".rstrip(": ")

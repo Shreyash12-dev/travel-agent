@@ -2,23 +2,41 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import routes_admin
+from app.api import routes_admin, routes_feedback
 from app.core.config import Settings, get_settings
 from app.core.errors import register_error_handlers
 from app.core.logging import RequestIdMiddleware, setup_logging
+from app.data import cache, db
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or get_settings()
     setup_logging(cfg.log_level)
 
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # One pool per event loop: created at startup, disposed at shutdown.
+        app.state.settings = cfg
+        app.state.engine = db.make_engine(cfg.database_url)
+        app.state.sessionmaker = db.make_sessionmaker(app.state.engine)
+        app.state.redis = cache.make_redis(cfg.redis_url)
+        try:
+            yield
+        finally:
+            await app.state.engine.dispose()
+            await app.state.redis.aclose()
+
     app = FastAPI(
         title=cfg.app_name,
         version=cfg.app_version,
         description="Backend API for the travel decision agent. Routes live under /v1 and /health.",
+        lifespan=lifespan,
     )
     if settings is not None:  # tests pass their own settings; routes resolve them via Depends
         app.dependency_overrides[get_settings] = lambda: cfg
@@ -37,6 +55,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_error_handlers(app)
 
     app.include_router(routes_admin.router)
+    app.include_router(routes_feedback.router)
     return app
 
 

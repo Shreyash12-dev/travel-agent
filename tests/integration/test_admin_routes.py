@@ -4,7 +4,7 @@ replaced so the tests do not need docker. One extra test hits the real services 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -20,6 +20,13 @@ OK = CheckResult(True, 2)
 DOWN = CheckResult(False, 1001, "ConnectionRefusedError: [WinError 10061]")
 
 
+def fake_check(result: CheckResult) -> Callable[..., Awaitable[CheckResult]]:
+    async def _check(url: str | None = None) -> CheckResult:
+        return result
+
+    return _check
+
+
 def make_client(settings: Settings | None = None) -> TestClient:
     return TestClient(
         create_app(settings or Settings(_env_file=None)), raise_server_exceptions=False
@@ -28,8 +35,8 @@ def make_client(settings: Settings | None = None) -> TestClient:
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
-    monkeypatch.setattr(db, "check_postgres", lambda url=None: OK)
-    monkeypatch.setattr(cache, "check_redis", lambda url=None: OK)
+    monkeypatch.setattr(db, "check_postgres", fake_check(OK))
+    monkeypatch.setattr(cache, "check_redis", fake_check(OK))
     with make_client() as c:
         yield c
 
@@ -49,8 +56,8 @@ def test_health_ok(client: TestClient) -> None:
 
 
 def test_health_degraded_when_redis_down(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(db, "check_postgres", lambda url=None: OK)
-    monkeypatch.setattr(cache, "check_redis", lambda url=None: DOWN)
+    monkeypatch.setattr(db, "check_postgres", fake_check(OK))
+    monkeypatch.setattr(cache, "check_redis", fake_check(DOWN))
     with make_client() as c:
         r = c.get("/health")
     assert r.status_code == 503
@@ -143,10 +150,9 @@ def test_cors_allows_the_app_origin(client: TestClient) -> None:
 
 
 def test_health_against_local_docker_if_running() -> None:
-    settings = Settings()  # reads .env
-    pg, rd = db.check_postgres(settings.database_url), cache.check_redis(settings.redis_url)
-    if not (pg.ok and rd.ok):
-        pytest.skip(f"docker services not reachable: postgres={pg.error} redis={rd.error}")
-    with make_client(settings) as c:
+    with make_client(Settings()) as c:  # Settings() reads .env: the docker services
         r = c.get("/health")
+    if r.status_code == 503:
+        pytest.skip(f"docker services not reachable: {r.json()['checks']}")
     assert r.status_code == 200 and r.json()["status"] == "ok"
+    assert r.json()["checks"]["postgres"]["latency_ms"] >= 0

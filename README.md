@@ -20,9 +20,8 @@ so always run tools as modules: `python -m pip`, `python -m uvicorn`, `python -m
 `python -m ruff`, `python -m mypy`, `python -m alembic`. `tasks.ps1` does this for you.
 
 It also blocks some compiled extensions: mypy's C extension, xxhash (used by langsmith),
-SQLAlchemy's Cython helpers and psycopg's libpq DLL. Install mypy and SQLAlchemy as pure Python,
-keep the `-p no:langsmith_plugin` pytest option in `pyproject.toml`, and use the pure-Python
-`pg8000` driver (`DATABASE_URL=postgresql+pg8000://...`):
+SQLAlchemy's Cython helpers and psycopg's libpq DLL. asyncpg loads fine. Install mypy and SQLAlchemy
+as pure Python and keep the `-p no:langsmith_plugin` pytest option in `pyproject.toml`:
 
 ```powershell
 python -m pip install --force-reinstall --no-deps --no-binary mypy "mypy>=1.11"

@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     # Services
     otp_url: str = "http://localhost:8080"
     redis_url: str = "redis://localhost:6379/0"
-    database_url: str = "postgresql+pg8000://travel:travel@localhost:5432/travel"
+    database_url: str = "postgresql+asyncpg://travel:travel@localhost:5432/travel"
 
     # External APIs
     llm_api_key: str = ""

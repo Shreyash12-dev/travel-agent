@@ -5,12 +5,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -66,11 +67,13 @@ def read_registry(path: str) -> dict[str, Any] | None:
 
 
 @router.get("/health", response_model=HealthOut, responses={503: {"model": HealthOut}})
-def health(settings: Annotated[Settings, Depends(get_settings)]) -> JSONResponse:
-    checks = {
-        "postgres": db.check_postgres(settings.database_url),
-        "redis": cache.check_redis(settings.redis_url),
-    }
+async def health(
+    request: Request, settings: Annotated[Settings, Depends(get_settings)]
+) -> JSONResponse:
+    pg, rd = await asyncio.gather(
+        db.check_postgres(request.app.state.engine), cache.check_redis(request.app.state.redis)
+    )
+    checks = {"postgres": pg, "redis": rd}
     all_ok = all(c.ok for c in checks.values())
     body = HealthOut(
         status="ok" if all_ok else "degraded",
