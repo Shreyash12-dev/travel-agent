@@ -1,0 +1,67 @@
+"""Settings read from .env (Backend Guide section 4). Keys mirror .env.example one to one."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+MODEL_NAMES: tuple[str, ...] = ("crowd", "delay", "eta", "safety", "lastmile", "fare", "rank")
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore", protected_namespaces=()
+    )
+
+    # ML serving
+    model_base_url: str = "http://localhost:9000"
+    model_timeout_ms: int = 300
+    use_stub_crowd: bool = True
+    use_stub_delay: bool = True
+    use_stub_eta: bool = True
+    use_stub_safety: bool = True
+    use_stub_lastmile: bool = True
+    use_stub_fare: bool = False
+    use_stub_rank: bool = True
+
+    # Services
+    otp_url: str = "http://localhost:8080"
+    redis_url: str = "redis://localhost:6379/0"
+    database_url: str = "postgresql+psycopg://travel:travel@localhost:5432/travel"
+
+    # External APIs
+    llm_api_key: str = ""
+    traffic_api_key: str = ""
+    weather_api_key: str = ""
+
+    # Language services
+    asr_url: str = "http://localhost:9100"
+    tts_url: str = "http://localhost:9200"
+    translate_url: str = "http://localhost:9300"
+
+    # Auth / demo
+    jwt_secret: str = "change-me"
+    demo_mode: bool = True
+    demo_otp: str = "123456"
+
+    # Decision parameters
+    default_slack_min: int = 15
+    calibrated_p_on_time: bool = False
+    crowd_weight_threshold: float = 0.15
+    max_extra_wait_min: int = 10
+    walk_speed_m_per_min: int = 80
+
+    def use_stub(self, model: str) -> bool:
+        """USE_STUB_<MODEL> flag; unknown model names raise so a typo cannot silently hit a stub."""
+        if model not in MODEL_NAMES:
+            raise ValueError(f"unknown model {model!r}; expected one of {MODEL_NAMES}")
+        return bool(getattr(self, f"use_stub_{model}"))
+
+    def stub_flags(self) -> dict[str, bool]:
+        return {m: self.use_stub(m) for m in MODEL_NAMES}
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()

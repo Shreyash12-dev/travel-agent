@@ -8,28 +8,35 @@ Guides live in `docs/`; `docs/Backend_Guide_AI_Multimodal_Travel_Decision_Agent.
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 docker compose up -d          # Postgres (PostGIS) + Redis
 ```
 
-### Windows App Control note
+### Windows note (Smart App Control)
 
-This machine blocks some compiled wheels (mypy's C extension, xxhash used by langsmith). Install
+Smart App Control blocks the `.exe` launchers inside `.venv` (pip.exe, uvicorn.exe, pytest.exe ...),
+so always run tools as modules: `python -m pip`, `python -m uvicorn`, `python -m pytest`,
+`python -m ruff`, `python -m mypy`, `python -m alembic`. `tasks.ps1` does this for you.
+
+It also blocks some compiled extensions (mypy's C extension, xxhash used by langsmith). Install
 mypy as pure Python and keep the `-p no:langsmith_plugin` pytest option in `pyproject.toml`:
 
 ```powershell
-pip install --force-reinstall --no-deps --no-binary mypy "mypy>=1.11"
+python -m pip install --force-reinstall --no-deps --no-binary mypy "mypy>=1.11"
 ```
 
 ## Everyday commands
 
-| Task | Command |
-|------|---------|
-| Run API | `python -m uvicorn app.main:app --reload` |
-| Tests | `python -m pytest -q` |
-| Lint + types | `python -m ruff check . ; python -m mypy app scripts tests` |
-| Export agent contracts | `python scripts/export_schemas.py` |
+| Task | PowerShell | Make |
+|------|------------|------|
+| Run API | `.\tasks.ps1 run` | `make run` |
+| Tests | `.\tasks.ps1 test` | `make test` |
+| Lint + types | `.\tasks.ps1 lint` | `make lint` |
+| Everything (ruff, mypy, contracts, pytest) | `.\tasks.ps1 check` | |
+| Export agent contracts | `.\tasks.ps1 schemas` | `make schemas` |
+
+Underneath, every task is `python -m <tool>`; the Makefile uses the same form.
 
 Shared data objects are Pydantic models in `app/schemas/`; their JSON schemas are exported to
 `contracts/agents/` and change only through a pull request approved by both backend and ML.

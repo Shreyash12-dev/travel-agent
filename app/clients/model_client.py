@@ -1,0 +1,189 @@
+"""ModelClient: one door to every ML model (Backend Guide section 10.1).
+
+predict(model, items):
+  1. USE_STUB_<MODEL> true  -> run the stub.
+  2. otherwise POST {items} to MODEL_BASE_URL/predict/<model> with MODEL_TIMEOUT_MS per batch,
+     validate the body against contracts/models/<model>.output.json and check one output per input.
+  3. any failure (connection, timeout, HTTP error, bad JSON, schema violation, wrong length)
+     -> log it, run the stub, continue. A model never kills a request (golden rule 4).
+Whenever the stub answered, the result carries the matching warning code for the response.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
+from types import TracebackType
+from typing import Any
+
+import httpx
+from jsonschema import Draft202012Validator
+
+from app.core.config import MODEL_NAMES, Settings, get_settings
+from app.stubs import STUBS
+from app.stubs._base import Items
+
+log = logging.getLogger(__name__)
+
+CONTRACTS_DIR = Path(__file__).resolve().parents[2] / "contracts" / "models"
+
+# Warning code added to the response when the stub (or fallback) answered. eta shows through
+# traffic_unavailable; lastmile and rank have no code (last_mile.is_estimate and the unchanged
+# order already say it).
+STUB_WARNING: dict[str, str | None] = {
+    "crowd": "crowd_is_estimate",
+    "delay": "delay_is_estimate",
+    "safety": "safety_is_estimate",
+    "fare": "fare_is_estimate",
+    "eta": "traffic_unavailable",
+    "lastmile": None,
+    "rank": None,
+}
+
+
+class ContractError(ValueError):
+    """The remote response does not match contracts/models."""
+
+
+@cache
+def load_schema(model: str, kind: str) -> dict[str, Any]:
+    path = CONTRACTS_DIR / f"{model}.{kind}.json"
+    schema: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return schema
+
+
+@cache
+def _validator(model: str, kind: str) -> Draft202012Validator:
+    return Draft202012Validator(load_schema(model, kind))
+
+
+def validate_payload(model: str, kind: str, payload: Any) -> None:
+    """Raise ContractError listing the first violations of <model>.<kind>.json."""
+    errors = sorted(_validator(model, kind).iter_errors(payload), key=lambda e: list(e.path))
+    if errors:
+        detail = "; ".join(
+            f"{'/'.join(str(p) for p in e.path) or '<root>'}: {e.message}" for e in errors[:5]
+        )
+        raise ContractError(f"{model}.{kind} contract violated: {detail}")
+
+
+@dataclass
+class ModelResult:
+    model: str
+    items: Items
+    used_stub: bool
+    latency_ms: int
+    error: str | None = None
+    model_version: str | None = None
+    warning: str | None = None
+
+    @property
+    def warnings(self) -> list[str]:
+        return [self.warning] if self.warning else []
+
+
+class ModelClient:
+    def __init__(
+        self,
+        *,
+        settings: Settings | None = None,
+        base_url: str | None = None,
+        timeout_ms: int | None = None,
+        use_stub: dict[str, bool] | None = None,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        cfg = settings or get_settings()
+        self.base_url = (base_url or cfg.model_base_url).rstrip("/")
+        self.timeout_ms = timeout_ms if timeout_ms is not None else cfg.model_timeout_ms
+        self._use_stub = {**cfg.stub_flags(), **(use_stub or {})}
+        self._http = httpx.Client(
+            base_url=self.base_url,
+            timeout=httpx.Timeout(self.timeout_ms / 1000.0),
+            transport=transport,
+        )
+        self.calls: list[ModelResult] = []  # feeds model_call_log once the DB layer exists
+
+    # ------------------------------------------------------------------ lifecycle
+    def close(self) -> None:
+        self._http.close()
+
+    def __enter__(self) -> ModelClient:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    # ------------------------------------------------------------------ API
+    def use_stub(self, model: str) -> bool:
+        return self._use_stub[model]
+
+    def predict(self, model: str, items: Items) -> ModelResult:
+        if model not in MODEL_NAMES:
+            raise ValueError(f"unknown model {model!r}; expected one of {MODEL_NAMES}")
+        started = time.perf_counter()
+        error: str | None = None
+
+        if not items:
+            return self._record(ModelResult(model, [], used_stub=False, latency_ms=0))
+
+        if self.use_stub(model):
+            out, used_stub = STUBS[model](items), True
+        else:
+            try:
+                out, used_stub = self._call_remote(model, items), False
+            except Exception as exc:  # noqa: BLE001 - any failure falls back, by design
+                error = f"{type(exc).__name__}: {exc}"
+                log.warning("model %s failed, using stub: %s", model, error)
+                out, used_stub = STUBS[model](items), True
+
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return self._record(
+            ModelResult(
+                model=model,
+                items=out,
+                used_stub=used_stub,
+                latency_ms=latency_ms,
+                error=error,
+                model_version=_version_of(out),
+                warning=STUB_WARNING[model] if used_stub else None,
+            )
+        )
+
+    # ------------------------------------------------------------------ internals
+    def _call_remote(self, model: str, items: Items) -> Items:
+        response = self._http.post(f"/predict/{model}", json={"items": items})
+        response.raise_for_status()
+        payload = response.json()
+        validate_payload(model, "output", payload)
+        out: Items = payload["items"]
+        if len(out) != len(items):
+            raise ContractError(f"{model}: expected {len(items)} outputs, got {len(out)}")
+        return out
+
+    def _record(self, result: ModelResult) -> ModelResult:
+        self.calls.append(result)
+        log.info(
+            "model=%s used_stub=%s version=%s latency_ms=%d n=%d",
+            result.model,
+            result.used_stub,
+            result.model_version,
+            result.latency_ms,
+            len(result.items),
+        )
+        return result
+
+
+def _version_of(items: Items) -> str | None:
+    if not items:
+        return None
+    version = items[0].get("model_version")
+    return str(version) if version is not None else None

@@ -1,0 +1,45 @@
+# PowerShell task runner (Windows equivalent of the Makefile).
+# Usage: .\tasks.ps1 <task>    tasks: run, test, lint, check, schemas, seed, demo
+#
+# Smart App Control blocks the .exe launchers inside .venv (pip.exe, pytest.exe, uvicorn.exe ...),
+# so every tool is run as a module through the venv's python.exe: python -m <tool>.
+
+param(
+    [Parameter(Position = 0)]
+    [ValidateSet("run", "test", "lint", "check", "schemas", "seed", "demo", "install")]
+    [string]$Task = "check"
+)
+
+$ErrorActionPreference = "Stop"
+Set-Location $PSScriptRoot
+
+$py = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
+if (-not (Test-Path $py)) { $py = "python" }
+
+function Invoke-Step([string]$Label, [string[]]$Arguments) {
+    Write-Host ">> $Label" -ForegroundColor Cyan
+    & $py @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Label failed (exit $LASTEXITCODE)" }
+}
+
+switch ($Task) {
+    "install" { Invoke-Step "pip install" @("-m", "pip", "install", "-r", "requirements.txt") }
+    "run"     { Invoke-Step "uvicorn" @("-m", "uvicorn", "app.main:app", "--reload", "--port", "8000") }
+    "test"    { Invoke-Step "pytest" @("-m", "pytest", "-q") }
+    "lint" {
+        Invoke-Step "ruff check" @("-m", "ruff", "check", ".")
+        Invoke-Step "ruff format --check" @("-m", "ruff", "format", "--check", ".")
+        Invoke-Step "mypy" @("-m", "mypy", "app", "scripts", "tests")
+    }
+    "check" {
+        Invoke-Step "ruff check" @("-m", "ruff", "check", ".")
+        Invoke-Step "ruff format --check" @("-m", "ruff", "format", "--check", ".")
+        Invoke-Step "mypy" @("-m", "mypy", "app", "scripts", "tests")
+        Invoke-Step "contracts up to date" @("scripts/export_schemas.py", "--check")
+        Invoke-Step "pytest" @("-m", "pytest", "-q")
+    }
+    "schemas" { Invoke-Step "export contracts" @("scripts/export_schemas.py") }
+    "seed"    { Invoke-Step "seed_db" @("scripts/seed_db.py") }
+    "demo"    { Invoke-Step "run_demo" @("scripts/run_demo.py") }
+}
+Write-Host "OK: $Task" -ForegroundColor Green
