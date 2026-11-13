@@ -4,3 +4,13 @@
 routing/*.pbf
 routing/*.zip
 models_cache/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+routing/gtfs/
+routing/osm/
+routing/graphs/
+.coverage
+htmlcov/

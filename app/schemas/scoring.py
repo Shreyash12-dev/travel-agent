@@ -1,0 +1,48 @@
+"""ScoredJourney: Scoring agent output (Document 2, s. 4) plus optional safety_factors (O4)."""
+
+from __future__ import annotations
+
+from pydantic import Field, model_validator
+
+from app.schemas.common import (
+    Accessibility,
+    CrowdLevel,
+    Metres,
+    Minutes,
+    ModelName,
+    Probability,
+    Rupees,
+    StrictModel,
+    UnitScore,
+)
+
+
+class Metrics(StrictModel):
+    time_min_p50: Minutes
+    time_min_p90: Minutes
+    p_on_time: Probability
+    total_cost_inr: Rupees
+    cost_is_estimate: bool
+    crowd_level: CrowdLevel
+    crowd_score: UnitScore = Field(description="0 empty .. 1 packed; worst transit leg")
+    seat_chance: Probability
+    safety_score: UnitScore = Field(description="0 .. 1, 1 is safest; lowest segment or stop")
+    walk_m: Metres
+    accessibility: Accessibility
+    safety_factors: dict[str, UnitScore] | None = Field(
+        default=None, description="per-factor safety scores from the safety model (O4)"
+    )
+
+    @model_validator(mode="after")
+    def _p90_not_below_p50(self) -> Metrics:
+        if self.time_min_p90 < self.time_min_p50:
+            raise ValueError("time_min_p90 must be >= time_min_p50")
+        return self
+
+
+class ScoredJourney(StrictModel):
+    journey_id: str = Field(min_length=1)
+    metrics: Metrics
+    model_versions: dict[ModelName, str] = Field(
+        default_factory=dict, description="model_version of every model that contributed"
+    )
