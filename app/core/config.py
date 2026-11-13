@@ -14,6 +14,13 @@ class Settings(BaseSettings):
         env_file=".env", env_file_encoding="utf-8", extra="ignore", protected_namespaces=()
     )
 
+    # App
+    app_name: str = "AI Multimodal Travel Decision Agent"
+    app_version: str = "0.1.0"
+    log_level: str = "INFO"
+    cors_origins: str = "http://localhost:3000,http://localhost:5173,http://localhost:8081"
+    registry_path: str = "models_cache/registry.json"
+
     # ML serving
     model_base_url: str = "http://localhost:9000"
     model_timeout_ms: int = 300
@@ -28,7 +35,7 @@ class Settings(BaseSettings):
     # Services
     otp_url: str = "http://localhost:8080"
     redis_url: str = "redis://localhost:6379/0"
-    database_url: str = "postgresql+psycopg://travel:travel@localhost:5432/travel"
+    database_url: str = "postgresql+pg8000://travel:travel@localhost:5432/travel"
 
     # External APIs
     llm_api_key: str = ""
@@ -51,6 +58,10 @@ class Settings(BaseSettings):
     crowd_weight_threshold: float = 0.15
     max_extra_wait_min: int = 10
     walk_speed_m_per_min: int = 80
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
     def use_stub(self, model: str) -> bool:
         """USE_STUB_<MODEL> flag; unknown model names raise so a typo cannot silently hit a stub."""
