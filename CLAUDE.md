@@ -30,3 +30,8 @@ Python 3.11, FastAPI, Pydantic v2, uvicorn, LangGraph, PostgreSQL + PostGIS + pg
 - Write unit tests for every piece of decision logic (filter, Pareto, normalisation, scoring, next-bus rule, aggregation).
 - After writing a module, explain briefly how it works so I can defend it in a viva.
 - Run `ruff`, `mypy` and `pytest` before saying a task is done.
+
+## Windows note
+Smart App Control blocks .exe files inside .venv (pip.exe, uvicorn.exe, pytest.exe...).
+Always run tools as modules: `python -m pip`, `python -m uvicorn`, `python -m pytest`,
+`python -m ruff`, `python -m mypy`, `python -m alembic`. Use the same form in tasks.ps1 and docs.
