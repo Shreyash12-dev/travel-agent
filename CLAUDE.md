@@ -1,0 +1,32 @@
+# CLAUDE.md — AI Multimodal Travel Decision Agent (backend)
+
+I own the backend (FastAPI + 9 agents + LangGraph orchestrator) and final integration.
+Cities: Pune, Mumbai, Nashik. Start with Pune only.
+
+## Source of truth (read before coding)
+- docs/Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md  ← my main guide
+- docs/Document_2_AI_Agents_Input_Output_Contracts_and_Project_Folder_Structure.md  ← agent contracts, folder structure
+- docs/Document_1_AI_ML_Models_Data_Collection_and_Google_Drive_Guide.md  ← ML model contracts (/predict/*)
+- docs/Frontend_App_Guide_AI_Multimodal_Travel_Decision_Agent.md  ← what the app expects from my API
+
+## Golden rules
+1. Never depend on a trained model. Every model has a stub with the same input/output; stubs are also the fallback. Never delete a stub.
+2. Routing, filtering, scoring, ranking and the next-bus rule are plain deterministic Python. The LLM only parses the request and words the explanation.
+3. Files in contracts/ change only by a pull request both backend and ML person approve. Never rename a field silently; bump the version instead.
+4. A failed model, API or LLM never kills a request: fallback + warning code + continue. Only "OTP down" is fatal.
+5. Conventions: ISO 8601 times with +05:30; distance_km / distance_m; _min; _inr; coordinates {lat, lon}; crowd Low/Medium/High + crowd_score 0–1; safety 0–1 (1 safest); probabilities 0–1; IDs prefixed PUN:, MUM:, NSK:; languages en, hi, mr; model_version on every model output.
+
+## Stack
+Python 3.11, FastAPI, Pydantic v2, uvicorn, LangGraph, PostgreSQL + PostGIS + pg_trgm (Alembic migrations), Redis, OpenTripPlanner 2, arq for jobs, pytest, ruff, mypy, jsonschema, Docker Compose.
+
+## Layout rules
+- One folder per agent under app/agents/<name>/ with a single entry function run(input) -> output.
+- Every outside call (OTP, models, traffic, weather, LLM, ASR, TTS) lives in app/clients/.
+- GTFS, OSM and model files never go in Git.
+- Secrets only in .env (never committed); keep .env.example up to date.
+
+## How to work with me
+- Build one section / agent / endpoint per session, following the week plan in Backend Guide section 16.
+- Write unit tests for every piece of decision logic (filter, Pareto, normalisation, scoring, next-bus rule, aggregation).
+- After writing a module, explain briefly how it works so I can defend it in a viva.
+- Run `ruff`, `mypy` and `pytest` before saying a task is done.

@@ -1,0 +1,6 @@
+﻿__pycache__/
+.venv/
+.env
+routing/*.pbf
+routing/*.zip
+models_cache/
