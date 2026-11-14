@@ -132,6 +132,14 @@ def test_depart_at_and_arrive_by_are_sent_as_ist_offset_datetimes() -> None:
     assert fake.variables["dateTime"] == {"latestArrival": "2026-11-10T18:00:00+05:30"}
 
 
+def test_transit_pseudo_mode_allows_every_transit_mode() -> None:
+    fake = FakeOtp(otp_plan_body([]))
+    client(fake).plan(HINJEWADI, SWARGATE, ["transit", "BUS"])
+    assert fake.variables["modes"] == {"transitOnly": True}  # no per-mode list = all modes
+    with pytest.raises(ValueError, match="two calls"):
+        client(fake).plan(HINJEWADI, SWARGATE, ["TRANSIT", "WALK"])
+
+
 def test_plan_rejects_bad_arguments() -> None:
     c = client(FakeOtp())
     with pytest.raises(ValueError):

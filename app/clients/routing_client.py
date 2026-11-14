@@ -7,16 +7,17 @@ the project's units (minutes, metres, ISO 8601 datetimes in +05:30). OTP 2.7+ re
 
 Modes are OTP names. WALK and CAR are *street* modes answered by the direct street search; BUS,
 RAIL and SUBWAY are *transit* modes and need GTFS in the graph. One call uses either kind: pass
-["WALK"] or ["CAR"] for a street option, ["BUS"] / ["BUS", "SUBWAY"] for a transit option (OTP
-walks to and from the stops by itself).
+["WALK"] or ["CAR"] for a street option, ["BUS"] / ["BUS", "SUBWAY"] for a transit option, or
+["TRANSIT"] for any transit mode (OTP walks to and from the stops by itself).
 
 Failure policy (CLAUDE.md rule 4): OTP is the one dependency whose outage is fatal. A connection
 error, timeout, HTTP error, malformed body or GraphQL error raises UpstreamDownError, which the
 API turns into 503 service_unavailable. "No route found" is not an outage: OTP answers with
 routingErrors, so the result simply has no itineraries and carries the codes.
 
-Week 2, part 1: the graph holds OSM only, so WALK and CAR work and transit modes come back
-empty with NO_TRANSIT_CONNECTION. The Route planner agent (app/agents/route_planner/) will turn
+Week 2: the graph holds OSM plus the DEMO GTFS from scripts/make_demo_gtfs.py (feedId PUN, so
+route gtfsIds look like "PUN:125"). Without any GTFS, transit modes come back empty with
+NO_TRANSIT_CONNECTION. The Route planner agent (app/agents/route_planner/) will turn
 PlanResult into Journey objects with prefixed IDs; this module knows nothing about Journey.
 """
 
@@ -43,7 +44,8 @@ SERVER_INFO_PATH = "/otp/"  # REST root: version, serialization id, config versi
 
 STREET_MODES: frozenset[str] = frozenset({"WALK", "CAR"})  # OTP PlanDirectMode
 TRANSIT_MODES: frozenset[str] = frozenset({"BUS", "RAIL", "SUBWAY"})  # OTP TransitMode
-OTP_MODES: frozenset[str] = STREET_MODES | TRANSIT_MODES
+ALL_TRANSIT = "TRANSIT"  # pseudo-mode: every transit mode in the graph, walking to/from stops
+OTP_MODES: frozenset[str] = STREET_MODES | TRANSIT_MODES | {ALL_TRANSIT}
 
 PLAN_QUERY = """
 query Plan(
@@ -260,11 +262,14 @@ def _modes_input(modes: tuple[str, ...]) -> dict[str, Any]:
     if not modes or unknown:
         raise ValueError(f"modes must be non-empty and from {sorted(OTP_MODES)}, got {modes}")
     street = [m for m in modes if m in STREET_MODES]
-    transit = [m for m in modes if m in TRANSIT_MODES]
+    transit = [m for m in modes if m not in STREET_MODES]
     if street and transit:
         raise ValueError(f"mix of street and transit modes {modes}; make two calls")
     if street:
         return {"direct": street, "directOnly": True}
+    if ALL_TRANSIT in transit:
+        # no per-mode list = OTP allows every transit mode; access/egress default to WALK
+        return {"transitOnly": True}
     return {"transit": {"transit": [{"mode": m} for m in transit]}, "transitOnly": True}
 
 

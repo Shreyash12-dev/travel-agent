@@ -9,5 +9,12 @@
   "osmDefaults": {
     "timeZone": "Asia/Kolkata"
   },
+  "transitFeeds": [
+    {
+      "type": "gtfs",
+      "feedId": "PUN",
+      "source": "demo_pune_gtfs.zip"
+    }
+  ],
   "osmCacheDataInMem": true
 }
