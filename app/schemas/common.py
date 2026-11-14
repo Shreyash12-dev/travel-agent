@@ -195,6 +195,13 @@ class Weights(StrictModel):
         return {k: float(getattr(self, k)) for k in WEIGHT_KEYS}
 
 
+# App defaults (Backend Guide section 9, Agent 2 step 5): used when the user stated nothing and has
+# no saved preferences. The night profile raises safety after sunset.
+DEFAULT_WEIGHTS = Weights(time=0.25, cost=0.20, safety=0.15, crowd=0.15, walk=0.15, on_time=0.10)
+NIGHT_WEIGHTS = Weights(time=0.15, cost=0.15, safety=0.35, crowd=0.10, walk=0.15, on_time=0.10)
+DEFAULT_MAX_WALK_M = 800
+
+
 ALL_MODES: tuple[Mode, ...] = tuple(Mode)
 
 

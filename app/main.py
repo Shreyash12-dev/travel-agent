@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import routes_admin, routes_feedback
+from app.api import routes_admin, routes_auth, routes_feedback, routes_user
 from app.core.config import Settings, get_settings
 from app.core.errors import register_error_handlers
 from app.core.logging import RequestIdMiddleware, setup_logging
@@ -56,6 +56,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(routes_admin.router)
     app.include_router(routes_feedback.router)
+    app.include_router(routes_auth.router)
+    app.include_router(routes_user.router)
     return app
 
 

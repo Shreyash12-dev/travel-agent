@@ -49,8 +49,14 @@ class Settings(BaseSettings):
 
     # Auth / demo
     jwt_secret: str = "change-me"
+    phone_hash_salt: str = "change-me-too"
+    access_token_min: int = 15
+    refresh_token_days: int = 30
+    otp_ttl_s: int = 300
     demo_mode: bool = True
     demo_otp: str = "123456"
+    plan_rate_limit_per_min: int = 30
+    voice_enabled: bool = False
 
     # Decision parameters
     default_slack_min: int = 15
