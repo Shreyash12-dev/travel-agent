@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from app.api.deps import CurrentUser, RateLimiter
 from app.core.config import Settings
+from app.core.errors import RateLimitedError
 from app.core.security import (
     ALGORITHM,
     InvalidToken,
@@ -24,6 +25,7 @@ from app.core.security import (
     phone_hash,
 )
 from app.main import create_app
+from app.schemas.common import IST
 
 SETTINGS = Settings()  # reads .env: docker services, DEMO_MODE=true, DEMO_OTP=123456
 FAST_SETTINGS = Settings(
@@ -49,13 +51,27 @@ def auth(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+class FrozenClock:
+    """Stands still until told to move, so rate-limit windows never roll over mid-test."""
+
+    def __init__(self, now: datetime) -> None:
+        self.now = now
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+# 23:20:59 UTC: the second at which the real clock once split a burst across two windows
+LIMIT_CLOCK = FrozenClock(datetime(2026, 11, 14, 23, 20, 59, tzinfo=UTC))
+
+
 @pytest.fixture(scope="module")
 def client() -> Iterator[TestClient]:
     app = create_app(SETTINGS)
 
     # A protected route guarded by the plan rate limiter, so the limiter can be tested before
     # /v1/plan exists (week 3). Limit 5 keeps the test short; production reads the setting.
-    @app.get("/v1/_rate_limited", dependencies=[Depends(RateLimiter(limit=5))])
+    @app.get("/v1/_rate_limited", dependencies=[Depends(RateLimiter(limit=5, clock=LIMIT_CLOCK))])
     def rate_limited(user: CurrentUser) -> dict[str, str]:
         return {"user_id": user.id}
 
@@ -273,6 +289,7 @@ def test_preferences_require_auth(client: TestClient) -> None:
 
 
 def test_rate_limit_returns_429_in_error_format(client: TestClient) -> None:
+    LIMIT_CLOCK.now = datetime(2026, 11, 14, 23, 20, 59, tzinfo=UTC)  # all 7 calls: same minute
     token = login(client)["access_token"]
     statuses = [client.get("/v1/_rate_limited", headers=auth(token)).status_code for _ in range(6)]
     assert statuses == [200, 200, 200, 200, 200, 429]
@@ -285,6 +302,44 @@ def test_rate_limit_returns_429_in_error_format(client: TestClient) -> None:
     # another user is not affected
     other = login(client)["access_token"]
     assert client.get("/v1/_rate_limited", headers=auth(other)).status_code == 200
+
+
+def test_rate_limit_window_resets_in_the_next_minute(client: TestClient) -> None:
+    LIMIT_CLOCK.now = datetime(2026, 11, 14, 23, 20, 59, tzinfo=UTC)
+    token = login(client)["access_token"]
+    statuses = [client.get("/v1/_rate_limited", headers=auth(token)).status_code for _ in range(6)]
+    assert statuses[-1] == 429
+    LIMIT_CLOCK.now = datetime(2026, 11, 14, 23, 21, 0, tzinfo=UTC)  # one second later
+    assert client.get("/v1/_rate_limited", headers=auth(token)).status_code == 200
+
+
+def test_rate_limiter_keys_on_the_clocks_minute() -> None:
+    """No services: an in-memory Redis shows the key and the 60 s expiry."""
+    import asyncio
+
+    class MemoryRedis:
+        def __init__(self) -> None:
+            self.counts: dict[str, int] = {}
+            self.expiry: dict[str, int] = {}
+
+        async def incr(self, key: str) -> int:
+            self.counts[key] = self.counts.get(key, 0) + 1
+            return self.counts[key]
+
+        async def expire(self, key: str, seconds: int) -> None:
+            self.expiry[key] = seconds
+
+    class U:
+        id = "u_x"
+
+    memory = MemoryRedis()
+    clock = FrozenClock(datetime(2026, 11, 14, 17, 50, 59, tzinfo=IST))  # 12:20:59 UTC
+    limiter = RateLimiter(limit=1, clock=clock)
+    asyncio.run(limiter(U(), memory, FAST_SETTINGS))  # type: ignore[arg-type]
+    with pytest.raises(RateLimitedError):
+        asyncio.run(limiter(U(), memory, FAST_SETTINGS))  # type: ignore[arg-type]
+    assert memory.counts == {"rate:u_x:202611141220": 2}  # UTC minute, whatever the clock's zone
+    assert memory.expiry == {"rate:u_x:202611141220": 60}
 
 
 def test_rate_limiter_fails_open_when_redis_is_down() -> None:

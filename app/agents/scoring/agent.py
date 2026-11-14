@@ -1,0 +1,206 @@
+"""Agent 5, Scoring: attach every metric to each journey (Backend Guide 9, 10.1-10.3; Document 2).
+
+    await run(journeys, parsed_request, session=..., warnings=[...]) -> list[ScoredJourney]
+
+1. Database facts once per request (context.py): headway gaps for each bus boarding, bus_type,
+   holidays and events. Weather from weather_client (a stub that says "unknown" for now).
+2. Build ONE batch per model for all journeys (inputs.py, exactly the 10.2 table).
+3. Call crowd, delay, eta, safety and fare ONCE each, at the same time (threads), through
+   ModelClient: real model when switched on, stub otherwise or on any failure (300 ms limit
+   per batch is MODEL_TIMEOUT_MS). Never one call per journey.
+4. Combine the answers per journey (aggregate.py, the 10.3 rules) into Metrics, and record the
+   model_version of every model that contributed.
+
+Never drops a journey (CLAUDE.md rule 4). Whenever a stub, a rule table or a missing input stands
+in for a real answer, its warning code is appended to `warnings` (the orchestrator passes the
+response's list): crowd_is_estimate, delay_is_estimate, safety_is_estimate, fare_is_estimate,
+traffic_unavailable. Output order = input order.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agents.scoring import aggregate as agg
+from app.agents.scoring.context import load_context
+from app.agents.scoring.inputs import MODELS, BatchPlan, ScoringContext, build_batches
+from app.clients.model_client import STUB_WARNING, ModelClient
+from app.clients.weather_client import WeatherClient
+from app.core.config import Settings, get_settings
+from app.schemas.common import Mode
+from app.schemas.journey import Journey
+from app.schemas.request import ParsedRequest
+from app.schemas.scoring import Metrics, ScoredJourney
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class BatchAnswer:
+    items: list[dict[str, Any]] | None  # None = no answer at all (even the stub failed)
+    warning: str | None
+
+
+async def _call(models: ModelClient, model: str, items: list[dict[str, Any]]) -> BatchAnswer:
+    """One batch; ModelClient already falls back to the stub, this only guards the stub too."""
+    if not items:
+        return BatchAnswer([], None)
+    try:
+        result = await asyncio.to_thread(models.predict, model, items)
+    except Exception as exc:  # noqa: BLE001 - a broken model must not break scoring
+        log.error("scoring: %s batch failed completely: %s", model, exc)
+        return BatchAnswer(None, STUB_WARNING[model])
+    return BatchAnswer(result.items, result.warning if result.used_stub else None)
+
+
+def _num(out: dict[str, Any] | None, key: str) -> float | None:
+    return None if out is None else float(out[key])
+
+
+def _outcomes(
+    journey: Journey, plan: BatchPlan, answers: dict[str, BatchAnswer]
+) -> tuple[dict[str, agg.LegOutcome], dict[str, str], bool]:
+    """Per-leg outcomes, model_versions and whether a rail crowd table was used."""
+    outcomes: dict[str, agg.LegOutcome] = {}
+    versions: dict[str, str] = {}
+    rail_table = False
+
+    def answer(model: str, position: int | None) -> dict[str, Any] | None:
+        items = answers[model].items
+        if position is None or items is None:
+            return None
+        out = items[position]
+        versions[model] = str(out.get("model_version", "unknown"))
+        return out
+
+    for leg in journey.legs:
+        refs = plan.legs.get((journey.journey_id, leg.leg_id), {})
+        crowd_out, delay_out = (
+            answer("crowd", refs.get("crowd")),
+            answer("delay", refs.get("delay")),
+        )
+        eta_out, fare_out = answer("eta", refs.get("eta")), answer("fare", refs.get("fare"))
+
+        crowd: agg.CrowdOutcome | None = None
+        if crowd_out is not None:
+            load = float(crowd_out["load_pct"])
+            crowd = agg.CrowdOutcome(
+                load, crowd_out["crowd_level"], float(crowd_out["seat_chance"])
+            )
+        elif str(leg.mode) in (Mode.metro.value, Mode.train.value):
+            crowd, rail_table = agg.rail_crowd(str(leg.mode), leg.depart), True
+            versions.setdefault("crowd", agg.RAIL_CROWD_VERSION)
+
+        outcomes[leg.leg_id] = agg.LegOutcome(
+            delay_p50=_num(delay_out, "delay_p50_min"),
+            delay_p90=_num(delay_out, "delay_p90_min"),
+            p_on_time=_num(delay_out, "p_on_time"),
+            eta_p50=_num(eta_out, "eta_p50_min"),
+            eta_p90=_num(eta_out, "eta_p90_min"),
+            crowd=crowd,
+            fare_inr=_num(fare_out, "fare_inr"),
+            fare_is_estimate=bool(fare_out is not None and fare_out["is_estimate"]),
+        )
+    return outcomes, versions, rail_table
+
+
+def score_journey(
+    journey: Journey,
+    plan: BatchPlan,
+    answers: dict[str, BatchAnswer],
+    parsed: ParsedRequest,
+    cfg: Settings,
+) -> tuple[ScoredJourney, bool]:
+    outcomes, versions, rail_table = _outcomes(journey, plan, answers)
+    arrive_by = parsed.constraints.arrive_by
+    p50 = agg.time_min(journey, outcomes, cfg.walk_speed_m_per_min, quantile="p50")
+    p90 = max(p50, agg.time_min(journey, outcomes, cfg.walk_speed_m_per_min, quantile="p90"))
+    cost, cost_estimate = agg.total_cost(journey, outcomes)
+    level, crowd_score, seat = agg.crowd(journey, outcomes)
+
+    safety_items = answers["safety"].items
+    points = []
+    if safety_items is not None:
+        for position in plan.safety.get(journey.journey_id, []):
+            out = safety_items[position]
+            versions["safety"] = str(out.get("model_version", "unknown"))
+            points.append(agg.SafetyOutcome(float(out["safety_score"]), out.get("factors") or {}))
+    safety_score, factors = agg.safety(points)
+
+    metrics = Metrics(
+        time_min_p50=p50,
+        time_min_p90=p90,
+        p_on_time=agg.p_on_time(journey, outcomes, p50, p90, arrive_by, cfg.default_slack_min),
+        total_cost_inr=cost,
+        cost_is_estimate=cost_estimate,
+        crowd_level=level,
+        crowd_score=crowd_score,
+        seat_chance=seat,
+        safety_score=safety_score,
+        walk_m=agg.walk_m(journey),
+        accessibility=agg.accessibility(journey),
+        safety_factors=factors,
+    )
+    scored = ScoredJourney(
+        journey_id=journey.journey_id,
+        metrics=metrics,
+        model_versions=versions,
+    )
+    return scored, rail_table
+
+
+async def run(
+    journeys: Sequence[Journey],
+    parsed_request: ParsedRequest,
+    *,
+    session: AsyncSession | None = None,
+    models: ModelClient | None = None,
+    weather: WeatherClient | None = None,
+    settings: Settings | None = None,
+    warnings: list[str] | None = None,
+) -> list[ScoredJourney]:
+    """One ScoredJourney per journey, same order; warning codes go into `warnings`."""
+    cfg = settings or get_settings()
+    journeys = list(journeys)
+    weather = weather or WeatherClient(settings=cfg)
+    ctx = await load_context(session, journeys) if session is not None else ScoringContext()
+    plan = build_batches(
+        journeys, parsed_request.constraints.arrive_by, cfg.default_slack_min, ctx, weather.at
+    )
+
+    own_models = models is None
+    client = models or ModelClient(settings=cfg)
+    try:
+        results = await asyncio.gather(*(_call(client, m, plan.batches[m].items) for m in MODELS))
+    finally:
+        if own_models:
+            client.close()
+    answers = dict(zip(MODELS, results, strict=True))
+
+    codes = [a.warning for a in answers.values() if a.warning]
+    if plan.batches["eta"].items:
+        codes.append("traffic_unavailable")  # api_eta_min is null until traffic_client exists
+    scored: list[ScoredJourney] = []
+    for journey in journeys:
+        result, rail_table = score_journey(journey, plan, answers, parsed_request, cfg)
+        if rail_table:
+            codes.append("crowd_is_estimate")
+        scored.append(result)
+
+    if warnings is not None:
+        for code in codes:
+            if code not in warnings:
+                warnings.append(code)
+    log.info(
+        "scoring journeys=%d batches=%s warnings=%s",
+        len(journeys),
+        {m: len(plan.batches[m].items) for m in MODELS},
+        sorted(set(codes)),
+    )
+    return scored

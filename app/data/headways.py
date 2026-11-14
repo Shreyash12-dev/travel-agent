@@ -134,5 +134,5 @@ async def get_gaps(
             Headway.day_type == day_type,
         )
     )
-    hourly = {int(hour): float(gap) for hour, gap in rows.tuples()}
+    hourly = {int(hour): float(gap) for hour, gap in rows}
     return gaps_from_table(hourly, departure_time)

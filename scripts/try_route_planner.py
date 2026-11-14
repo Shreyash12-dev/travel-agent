@@ -1,5 +1,5 @@
-"""Run Route planner (Agent 3) -> Last-mile (Agent 4) on real OTP, departing after 08:15 on the next
-weekday, and print the journeys and their first / last mile.
+"""Run Route planner (Agent 3) -> Last-mile (Agent 4) -> Scoring (Agent 5) on real OTP, departing
+after 08:15 on the next weekday, and print the journeys, their first / last mile and their scores.
 
     docker compose up -d otp
     python scripts/try_route_planner.py                      # both demo cases below
@@ -14,7 +14,11 @@ Demo cases
 --from / --to are "lat,lon" and go together; --max-walk is metres (the user's max_walk_m).
 Table 1, journeys: dep/arr door to door, "board" = when the bus leaves the stop, "next" = the next
 buses on the same legs. Table 2, first and last mile: mode, distance_m, wait_p50_min, fare_inr
-(the mile's cost_inr) and is_estimate.
+(the mile's cost_inr) and is_estimate. Table 3, scores: time_min_p50 / p90, total_cost_inr
+(* = estimate), crowd_level and crowd_score, seat_chance, safety_score, walk_m, p_on_time and the
+models used (their model_versions are listed under the table), then the case's warning codes.
+Scoring reads headways and holidays from Postgres when it is reachable, and runs without them
+(unknown gaps, no holiday) when it is not.
 
 Exit code 1 when OTP is down, a point is outside the service area, or a case found nothing.
 """
@@ -22,6 +26,7 @@ Exit code 1 when OTP is down, a point is outside the service area, or a case fou
 from __future__ import annotations
 
 import argparse
+import asyncio
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -31,11 +36,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app.agents import last_mile, route_planner  # noqa: E402
+from app.agents import last_mile, route_planner, scoring  # noqa: E402
 from app.agents.route_planner.dedupe import walk_m  # noqa: E402
 from app.clients.model_client import ModelClient  # noqa: E402
 from app.clients.routing_client import RoutingClient  # noqa: E402
+from app.core.config import get_settings  # noqa: E402
 from app.core.errors import AppError  # noqa: E402
+from app.data import db  # noqa: E402
 from app.schemas.common import (  # noqa: E402
     DEFAULT_MAX_WALK_M,
     DEFAULT_WEIGHTS,
@@ -46,6 +53,7 @@ from app.schemas.common import (  # noqa: E402
 )
 from app.schemas.journey import Journey, MileLeg  # noqa: E402
 from app.schemas.request import ParsedRequest  # noqa: E402
+from app.schemas.scoring import ScoredJourney  # noqa: E402
 
 HINJEWADI = Place(name="Hinjewadi Phase 1", lat=18.5913, lon=73.7389)
 BANER = Place(name="Baner", lat=18.5590, lon=73.7868)
@@ -166,6 +174,48 @@ def print_case(case: Case, journeys: list[Journey]) -> None:
     print(f"{len(journeys)} journey(s)")
 
 
+async def score(
+    journeys: list[Journey], parsed: ParsedRequest, models: ModelClient, warnings: list[str]
+) -> list[ScoredJourney]:
+    """Scoring agent with a database session when Postgres answers, without one otherwise."""
+    engine = db.make_engine(get_settings().database_url, pooled=False)
+    try:
+        check = await db.check_postgres(engine)
+        if not check.ok:
+            print(f"(database not reachable, scoring without headways/holidays: {check.error})")
+            return await scoring.run(journeys, parsed, models=models, warnings=warnings)
+        async with db.make_sessionmaker(engine)() as session:
+            return await scoring.run(
+                journeys, parsed, session=session, models=models, warnings=warnings
+            )
+    finally:
+        await engine.dispose()
+
+
+def print_scores(journeys: list[Journey], scored: list[ScoredJourney]) -> None:
+    print()
+    print(
+        f"{'id':16} {'p50':>6} {'p90':>6} {'cost_inr':>9} {'crowd':6} {'score':>5} "
+        f"{'seat':>4} {'safety':>6} {'walk_m':>6} {'on_time':>7}  models"
+    )
+    versions: dict[str, set[str]] = {}
+    for sj in scored:
+        m = sj.metrics
+        cost = f"{m.total_cost_inr:g}{'*' if m.cost_is_estimate else ''}"
+        print(
+            f"{sj.journey_id:16} {m.time_min_p50:6.1f} {m.time_min_p90:6.1f} {cost:>9} "
+            f"{m.crowd_level:6} {m.crowd_score:5.2f} {m.seat_chance:4.2f} {m.safety_score:6.2f} "
+            f"{m.walk_m:6} {m.p_on_time:7.2f}  {','.join(sorted(sj.model_versions)) or '-'}"
+        )
+        for model, version in sj.model_versions.items():
+            versions.setdefault(model, set()).add(version)
+    print("* = cost is an estimate")
+    print("model versions: " + "; ".join(
+        f"{model} {', '.join(sorted(v))}" for model, v in sorted(versions.items())
+    ))  # fmt: skip
+    assert [j.journey_id for j in journeys] == [sj.journey_id for sj in scored]
+
+
 def run_case(case: Case, depart_after: datetime, otp: RoutingClient, models: ModelClient) -> bool:
     limit = case.max_walk_m if case.max_walk_m is not None else DEFAULT_MAX_WALK_M
     origin, dest = case.origin, case.destination
@@ -175,6 +225,7 @@ def run_case(case: Case, depart_after: datetime, otp: RoutingClient, models: Mod
         f"  depart after {depart_after:%a %Y-%m-%d %H:%M}"
     )
     parsed = request(case, depart_after)
+    first_call = len(models.calls)
     try:
         candidates = route_planner.run(parsed, client=otp)
         journeys = last_mile.run(candidates, parsed, otp=otp, models=models)
@@ -182,6 +233,13 @@ def run_case(case: Case, depart_after: datetime, otp: RoutingClient, models: Mod
         print(f"error: {exc.message} (code {exc.code})")
         return False
     print_case(case, journeys)
+
+    warnings: list[str] = []
+    scored = asyncio.run(score(journeys, parsed, models, warnings))
+    print_scores(journeys, scored)
+    for call in models.calls[first_call:]:  # Last-mile's lastmile/fare batches of this case
+        warnings.extend(w for w in call.warnings if w not in warnings)
+    print(f"warnings: {warnings}")
     return bool(journeys)
 
 

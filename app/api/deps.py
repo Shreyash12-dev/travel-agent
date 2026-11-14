@@ -7,6 +7,7 @@ ignored by the routes.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -57,20 +58,32 @@ async def get_current_user(
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
 class RateLimiter:
     """Fixed window per user: key rate:{user_id}:{minute}, INCR + 60 s expiry.
 
     If Redis is unreachable the request is allowed and a warning is logged: a cache outage must not
     take the whole API down (golden rule 4). Over the limit -> 429 in the standard error format.
+    `clock` gives the current time (UTC wall clock in production); tests pass a frozen one so a
+    burst of requests cannot straddle a minute boundary.
     """
 
-    def __init__(self, limit: int | None = None, scope: str = "rate") -> None:
+    def __init__(
+        self,
+        limit: int | None = None,
+        scope: str = "rate",
+        clock: Callable[[], datetime] = utc_now,
+    ) -> None:
         self.limit = limit
         self.scope = scope
+        self.clock = clock
 
     async def __call__(self, user: CurrentUser, client: RedisDep, settings: SettingsDep) -> None:
         limit = self.limit if self.limit is not None else settings.plan_rate_limit_per_min
-        minute = datetime.now(UTC).strftime("%Y%m%d%H%M")
+        minute = self.clock().astimezone(UTC).strftime("%Y%m%d%H%M")
         key = f"{self.scope}:{user.id}:{minute}"
         try:
             count = await client.incr(key)
