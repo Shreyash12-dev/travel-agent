@@ -1,5 +1,6 @@
-"""Run Route planner (Agent 3) -> Last-mile (Agent 4) -> Scoring (Agent 5) on real OTP, departing
-after 08:15 on the next weekday, and print the journeys, their first / last mile and their scores.
+"""Run Route planner (Agent 3) -> Last-mile (Agent 4) -> Scoring (Agent 5) -> Decision (Agent 7)
+on real OTP, departing after 08:15 on the next weekday, and print the journeys, their first / last
+mile, their scores and the decision.
 
     docker compose up -d otp
     python scripts/try_route_planner.py                      # both demo cases below
@@ -7,18 +8,21 @@ after 08:15 on the next weekday, and print the journeys, their first / last mile
     python scripts/try_route_planner.py --max-walk 500        # demo cases with another limit
 
 Demo cases
-    1. Hinjewadi Phase 1 -> Swargate, app default walking limit (800 m)
+    1. Hinjewadi Phase 1 -> Swargate with budget Rs 100, arrive by 10:30, max_walk_m 800 and the
+       app's default weights; this case also runs the Decision agent.
     2. Baner -> Swargate with max_walk_m 300: Baner has no bus in the demo GTFS, so the first
        walk to the 125 at Aundh is long and the Last-mile agent adds an auto variant.
 
---from / --to are "lat,lon" and go together; --max-walk is metres (the user's max_walk_m).
+--from / --to are "lat,lon" and go together; --max-walk is metres (the user's max_walk_m);
+--budget is rupees and --arrive-by HH:MM (a custom trip always runs the Decision agent).
 Table 1, journeys: dep/arr door to door, "board" = when the bus leaves the stop, "next" = the next
 buses on the same legs. Table 2, first and last mile: mode, distance_m, wait_p50_min, fare_inr
 (the mile's cost_inr) and is_estimate. Table 3, scores: time_min_p50 / p90, total_cost_inr
 (* = estimate), crowd_level and crowd_score, seat_chance, safety_score, walk_m, p_on_time and the
 models used (their model_versions are listed under the table), then the case's warning codes.
 Scoring reads headways and holidays from Postgres when it is reachable, and runs without them
-(unknown gaps, no holiday) when it is not.
+(unknown gaps, no holiday) when it is not. Decision: the removed journeys with reason codes, the
+ranked list (rank, score, reason codes) and the template explanation in en, hi and mr.
 
 Exit code 1 when OTP is down, a point is outside the service area, or a case found nothing.
 """
@@ -29,14 +33,14 @@ import argparse
 import asyncio
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app.agents import last_mile, route_planner, scoring  # noqa: E402
+from app.agents import decision, last_mile, route_planner, scoring  # noqa: E402
 from app.agents.route_planner.dedupe import walk_m  # noqa: E402
 from app.clients.model_client import ModelClient  # noqa: E402
 from app.clients.routing_client import RoutingClient  # noqa: E402
@@ -65,9 +69,17 @@ class Case:
     origin: Place
     destination: Place
     max_walk_m: int | None = None  # None = the user stated nothing: app default applies
+    max_cost_inr: float | None = None
+    arrive_by: time | None = None  # on the travel day
+    decide: bool = False  # also run the Decision agent
 
 
-DEMOS = (Case(HINJEWADI, SWARGATE), Case(BANER, SWARGATE, max_walk_m=300))
+DEMOS = (
+    Case(
+        HINJEWADI, SWARGATE, max_walk_m=800, max_cost_inr=100, arrive_by=time(10, 30), decide=True
+    ),  # fmt: skip
+    Case(BANER, SWARGATE, max_walk_m=300),
+)
 
 
 # --------------------------------------------------------------------------- arguments
@@ -94,6 +106,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--to", dest="destination", type=lat_lon("Destination"), metavar="LAT,LON")
     parser.add_argument("--max-walk", dest="max_walk", type=int, metavar="M",
                         help="max_walk_m in metres (default: 800 m app default)")  # fmt: skip
+    parser.add_argument("--budget", type=float, metavar="RS", help="max_cost_inr (custom trip)")
+    parser.add_argument("--arrive-by", dest="arrive_by", type=hh_mm, metavar="HH:MM",
+                        help="arrive_by on the travel day (custom trip)")  # fmt: skip
     args = parser.parse_args(argv)
     if (args.origin is None) != (args.destination is None):
         parser.error("--from and --to go together")
@@ -104,10 +119,20 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def cases(args: argparse.Namespace) -> list[Case]:
     if args.origin is not None:
-        return [Case(args.origin, args.destination, args.max_walk)]
+        return [
+            Case(args.origin, args.destination, args.max_walk, args.budget, args.arrive_by, True)
+        ]
     if args.max_walk is not None:
-        return [Case(c.origin, c.destination, args.max_walk) for c in DEMOS]
+        return [replace(c, max_walk_m=args.max_walk) for c in DEMOS]
     return list(DEMOS)
+
+
+def hh_mm(value: str) -> time:
+    try:
+        hours, minutes = (int(part) for part in value.split(":"))
+        return time(hours, minutes)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected HH:MM such as 10:30: {exc}") from exc
 
 
 # --------------------------------------------------------------------------- printing
@@ -127,7 +152,15 @@ def request(case: Case, depart_after: datetime) -> ParsedRequest:
         origin=case.origin,
         destination=case.destination,
         depart_after=depart_after,
-        constraints=Constraints(max_walk_m=case.max_walk_m),
+        constraints=Constraints(
+            max_walk_m=case.max_walk_m,
+            max_cost_inr=case.max_cost_inr,
+            arrive_by=(
+                datetime.combine(depart_after.date(), case.arrive_by, tzinfo=IST)
+                if case.arrive_by
+                else None
+            ),
+        ),
         weights=DEFAULT_WEIGHTS,
         confidence=1.0,
     )
@@ -216,6 +249,38 @@ def print_scores(journeys: list[Journey], scored: list[ScoredJourney]) -> None:
     assert [j.journey_id for j in journeys] == [sj.journey_id for sj in scored]
 
 
+def print_decision(
+    journeys: list[Journey], scored: list[ScoredJourney], parsed: ParsedRequest, models: ModelClient
+) -> None:
+    """Decision agent once per language: same ranking, explanation in en, hi and mr."""
+    results = {
+        lang: decision.run(
+            scored, journeys, parsed.model_copy(update={"language": lang}), models=models
+        )
+        for lang in ("en", "hi", "mr")
+    }
+    result = results["en"]
+    print()
+    flag = "  (NOTHING PASSED: closest options)" if result.nothing_passed else ""
+    print(f"--- decision{flag}")
+    print("removed:")
+    for gone in result.removed:
+        print(f"  {gone.journey_id:16} {gone.reason}")
+    if not result.removed:
+        print("  (none)")
+    if result.pareto_dropped:
+        dropped = ", ".join(f"{d} (by {b})" for d, b in result.pareto_dropped)
+        print(f"pareto (logged, not in removed): {dropped}")
+    print(f"ranked:  (rank model {result.rank_model_version or 'not used'})")
+    print(f"  {'rank':4} {'id':16} {'score':>6}  reasons")
+    for item in result.ranked:
+        print(f"  {item.rank:<4} {item.journey_id:16} {item.score:6.4f}  {', '.join(item.reasons)}")
+    if result.notice:
+        print(f"notice: {result.notice}")
+    for lang, res in results.items():
+        print(f"explanation [{lang}]: {res.explanation_text}")
+
+
 def run_case(case: Case, depart_after: datetime, otp: RoutingClient, models: ModelClient) -> bool:
     limit = case.max_walk_m if case.max_walk_m is not None else DEFAULT_MAX_WALK_M
     origin, dest = case.origin, case.destination
@@ -224,6 +289,10 @@ def run_case(case: Case, depart_after: datetime, otp: RoutingClient, models: Mod
         f"  max_walk_m {limit}{'' if case.max_walk_m is not None else ' (app default)'}"
         f"  depart after {depart_after:%a %Y-%m-%d %H:%M}"
     )
+    if case.max_cost_inr is not None or case.arrive_by is not None:
+        budget = f"Rs {case.max_cost_inr:g}" if case.max_cost_inr is not None else "-"
+        deadline = case.arrive_by.strftime("%H:%M") if case.arrive_by else "-"
+        print(f"    budget {budget}  arrive by {deadline}  weights: app defaults")
     parsed = request(case, depart_after)
     first_call = len(models.calls)
     try:
@@ -240,11 +309,15 @@ def run_case(case: Case, depart_after: datetime, otp: RoutingClient, models: Mod
     for call in models.calls[first_call:]:  # Last-mile's lastmile/fare batches of this case
         warnings.extend(w for w in call.warnings if w not in warnings)
     print(f"warnings: {warnings}")
+    if case.decide:
+        print_decision(journeys, scored, parsed, models)
     return bool(journeys)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")  # Hindi / Marathi on a Windows console
     depart_after = datetime.combine(next_weekday(date.today()), time(8, 15), tzinfo=IST)
     ok = True
     with RoutingClient() as otp, ModelClient() as models:
