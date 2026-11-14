@@ -166,6 +166,14 @@ class Place(Coordinates):
 class Accessibility(StrictModel):
     step_free: bool
     footpath_quality: FootpathQuality
+    is_known: bool = Field(
+        default=True,
+        description=(
+            "false when no OSM accessibility tags cover this walk; step_free and "
+            "footpath_quality are then conservative defaults (false, fair). Optional, added "
+            "after Document 2."
+        ),
+    )
 
 
 WEIGHT_KEYS: tuple[str, ...] = ("time", "cost", "safety", "crowd", "walk", "on_time")
