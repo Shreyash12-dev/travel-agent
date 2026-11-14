@@ -11,5 +11,11 @@
      "distance_m": 15200, "stop_sequence": 12, "stops_total": 30}
   ],
   "transfers": 0,
-  "scheduled_total_min": 48
+  "scheduled_total_min": 48,
+  "next_departures": [
+    {"trip_id": "PUN:125_0819_01", "depart": "2026-11-10T08:19:00+05:30",
+     "arrive": "2026-11-10T08:57:00+05:30"},
+    {"trip_id": "PUN:125_0830_01", "depart": "2026-11-10T08:30:00+05:30",
+     "arrive": "2026-11-10T09:10:00+05:30"}
+  ]
 }

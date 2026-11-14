@@ -43,19 +43,21 @@ GRAPHQL_PATH = "/otp/gtfs/v1"
 SERVER_INFO_PATH = "/otp/"  # REST root: version, serialization id, config versions
 
 STREET_MODES: frozenset[str] = frozenset({"WALK", "CAR"})  # OTP PlanDirectMode
-TRANSIT_MODES: frozenset[str] = frozenset({"BUS", "RAIL", "SUBWAY"})  # OTP TransitMode
+TRANSIT_MODES: frozenset[str] = frozenset({"BUS", "RAIL", "SUBWAY", "TRAM", "MONORAIL"})
 ALL_TRANSIT = "TRANSIT"  # pseudo-mode: every transit mode in the graph, walking to/from stops
 OTP_MODES: frozenset[str] = STREET_MODES | TRANSIT_MODES | {ALL_TRANSIT}
 
 PLAN_QUERY = """
 query Plan(
   $origin: PlanLabeledLocationInput!, $destination: PlanLabeledLocationInput!,
-  $modes: PlanModesInput, $dateTime: PlanDateTimeInput, $first: Int
+  $modes: PlanModesInput, $dateTime: PlanDateTimeInput, $first: Int, $after: String
 ) {
   planConnection(
-    origin: $origin, destination: $destination, modes: $modes, dateTime: $dateTime, first: $first
+    origin: $origin, destination: $destination, modes: $modes, dateTime: $dateTime,
+    first: $first, after: $after
   ) {
     routingErrors { code description }
+    pageInfo { endCursor hasNextPage }
     edges {
       node {
         start end duration walkDistance
@@ -63,9 +65,10 @@ query Plan(
           mode duration distance
           start { scheduledTime }
           end { scheduledTime }
-          from { name lat lon }
-          to { name lat lon }
+          from { name lat lon stop { gtfsId } }
+          to { name lat lon stop { gtfsId } }
           route { gtfsId shortName }
+          trip { gtfsId stops { gtfsId } }
         }
       }
     }
@@ -90,6 +93,10 @@ class Leg:
     to_coords: Coordinates
     route_id: str | None = None  # OTP gtfsId "<feed>:<route>", transit legs only
     route_name: str | None = None
+    from_stop_id: str | None = None  # OTP gtfsId of the stop, when the leg starts/ends at one
+    to_stop_id: str | None = None
+    trip_id: str | None = None  # transit legs only
+    trip_stop_ids: tuple[str, ...] = ()  # every stop of the trip in order (stop_sequence source)
 
 
 @dataclass(frozen=True)
@@ -120,6 +127,7 @@ class PlanResult:
     itineraries: list[Itinerary]
     routing_errors: list[str]  # OTP codes, e.g. NO_TRANSIT_CONNECTION, OUTSIDE_BOUNDS
     latency_ms: int
+    next_cursor: str | None = None  # pass as plan(after=...) for the next (later) departures
 
     @property
     def fastest(self) -> Itinerary | None:
@@ -185,10 +193,12 @@ class RoutingClient:
         depart_at: datetime | None = None,
         arrive_by: datetime | None = None,
         num_itineraries: int = 3,
+        after: str | None = None,
     ) -> PlanResult:
         """Plan origin -> destination with these OTP modes (all street, or all transit).
 
         Give either depart_at or arrive_by (timezone-aware); neither means "leave now".
+        `after` is a previous result's next_cursor: the same search, continued to later trips.
         """
         modes = tuple(dict.fromkeys(m.upper() for m in modes))
         if depart_at is not None and arrive_by is not None:
@@ -199,6 +209,7 @@ class RoutingClient:
             "destination": _location(destination),
             "modes": _modes_input(modes),
             "first": num_itineraries,
+            "after": after,
         }
         if arrive_by is not None:
             variables["dateTime"] = {"latestArrival": _iso_ist(arrive_by)}
@@ -218,6 +229,7 @@ class RoutingClient:
                 if edge.get("node")
             ],
             routing_errors=[str(e["code"]) for e in connection.get("routingErrors") or []],
+            next_cursor=_next_cursor(connection.get("pageInfo")),
             latency_ms=latency_ms,
         )
         log.info(
@@ -287,6 +299,18 @@ def _ist(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(IST)
 
 
+def _stop_id(place: dict[str, Any]) -> str | None:
+    stop = place.get("stop") or {}
+    return str(stop["gtfsId"]) if stop.get("gtfsId") else None
+
+
+def _next_cursor(page_info: dict[str, Any] | None) -> str | None:
+    if not page_info or not page_info.get("hasNextPage"):
+        return None
+    cursor = page_info.get("endCursor")
+    return str(cursor) if cursor else None
+
+
 def _place(raw: dict[str, Any]) -> tuple[str, Coordinates]:
     return str(raw.get("name") or ""), Coordinates(lat=float(raw["lat"]), lon=float(raw["lon"]))
 
@@ -295,6 +319,7 @@ def _parse_leg(raw: dict[str, Any]) -> Leg:
     from_name, from_coords = _place(raw["from"])
     to_name, to_coords = _place(raw["to"])
     route = raw.get("route") or {}
+    trip = raw.get("trip") or {}
     return Leg(
         mode=str(raw["mode"]),
         start_time=_ist(raw["start"]["scheduledTime"]),
@@ -307,6 +332,10 @@ def _parse_leg(raw: dict[str, Any]) -> Leg:
         to_coords=to_coords,
         route_id=route.get("gtfsId"),
         route_name=route.get("shortName"),
+        from_stop_id=_stop_id(raw["from"]),
+        to_stop_id=_stop_id(raw["to"]),
+        trip_id=trip.get("gtfsId"),
+        trip_stop_ids=tuple(str(s["gtfsId"]) for s in trip.get("stops") or [] if s),
     )
 
 

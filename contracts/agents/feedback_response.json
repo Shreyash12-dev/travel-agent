@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://travel-agent.local/contracts/agents/feedback_response.json",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "additionalProperties": false,
   "properties": {
     "feedback_saved": {

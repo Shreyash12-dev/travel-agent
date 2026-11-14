@@ -61,6 +61,9 @@ phone number.
   else shows "Not suitable".
 - `reasons[]` codes: `cheapest`, `fastest`, `low_walk`, `safest`, `least_crowded`, `step_free` and
   the pattern `NNpct_on_time`.
+- `journey.next_departures` (optional, added after Document 2): up to 3 later buses on the same
+  legs, `{trip_id, depart, arrive}`; `depart` is when that bus leaves the boarding stop, `arrive`
+  is arrival at the destination. Empty or absent for walk, auto and cab journeys.
 - `next_bus_advice`: `arrives_in_min` counts from the request's `now`; `reason_code`
   `estimate_from_schedule` means softer wording and a Schedule based tag.
 - `what_if[]` has four tabs; `latest_safe_departure` is the line under them.

@@ -160,6 +160,58 @@ def test_road_only_journey_requires_city() -> None:
     assert Journey.model_validate({**base, "city": "pune"}).city == "pune"
 
 
+# ----------------------------------------------------------------- next_departures (additive)
+
+
+def test_next_departures_are_optional() -> None:
+    data = load("journey")
+    del data["next_departures"]
+    assert Journey.model_validate(data).next_departures == []
+
+
+def test_next_departures_must_be_later_than_the_boarding_and_in_order() -> None:
+    data = load("journey")
+    data["next_departures"][0]["depart"] = "2026-11-10T08:10:00+05:30"  # same as the journey's bus
+    with pytest.raises(ValidationError, match="later than the journey"):
+        Journey.model_validate(data)
+    data = load("journey")
+    data["next_departures"].reverse()
+    with pytest.raises(ValidationError, match="in order"):
+        Journey.model_validate(data)
+
+
+def test_next_departure_trip_must_be_in_the_journeys_city() -> None:
+    data = load("journey")
+    data["next_departures"][0]["trip_id"] = "MUM:125_0819_01"
+    with pytest.raises(ValidationError, match="mix cities"):
+        Journey.model_validate(data)
+
+
+def test_next_departure_cannot_arrive_before_it_departs() -> None:
+    data = load("journey")
+    data["next_departures"][0]["arrive"] = "2026-11-10T08:00:00+05:30"
+    with pytest.raises(ValidationError, match="arrive is before depart"):
+        Journey.model_validate(data)
+
+
+def test_street_journey_cannot_have_next_departures() -> None:
+    leg = {
+        "leg_id": "l1",
+        "mode": "cab",
+        "from": {"name": "A", "lat": 18.59, "lon": 73.73},
+        "to": {"name": "B", "lat": 18.52, "lon": 73.85},
+        "depart": "2026-11-10T08:00:00+05:30",
+        "arrive": "2026-11-10T08:40:00+05:30",
+        "distance_m": 18000,
+    }
+    nd = {"trip_id": "PUN:T1", "depart": "2026-11-10T08:10:00+05:30",
+          "arrive": "2026-11-10T08:50:00+05:30"}  # fmt: skip
+    data = {"journey_id": "j", "city": "pune", "legs": [leg], "transfers": 0,
+            "scheduled_total_min": 40, "next_departures": [nd]}  # fmt: skip
+    with pytest.raises(ValidationError, match="needs a transit leg"):
+        Journey.model_validate(data)
+
+
 # ----------------------------------------------------------------- legs
 
 

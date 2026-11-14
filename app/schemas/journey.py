@@ -97,6 +97,26 @@ class MileLeg(StrictModel):
         return self
 
 
+class NextDeparture(StrictModel):
+    """A later bus/train for the same journey: same legs, same stops, departing later.
+
+    Added after Document 2 (additive and optional). Agent 6 compares these with the journey's own
+    departure to decide take-now or wait.
+    """
+
+    trip_id: PrefixedId = Field(
+        description="trip of the first transit leg", examples=["PUN:125_0819_01"]
+    )
+    depart: IstDatetime = Field(description="when that vehicle leaves the boarding stop")
+    arrive: IstDatetime = Field(description="arrival at the destination when taking it")
+
+    @model_validator(mode="after")
+    def _order(self) -> NextDeparture:
+        if self.arrive < self.depart:
+            raise ValueError(f"next departure {self.trip_id}: arrive is before depart")
+        return self
+
+
 class Journey(StrictModel):
     journey_id: str = Field(min_length=1)
     city: City | None = Field(
@@ -111,10 +131,20 @@ class Journey(StrictModel):
     last_mile: MileLeg | None = None
     variants: list[str] = Field(default_factory=list)
     polyline: str | None = Field(default=None, description="encoded polyline, display only (O3)")
+    next_departures: list[NextDeparture] = Field(
+        default_factory=list,
+        max_length=3,
+        description=(
+            "Up to 3 later departures of this same journey (same legs and stops), earliest "
+            "first; empty for walk, auto and cab journeys. Optional, added after Document 2."
+        ),
+    )
 
     @model_validator(mode="after")
     def _city_and_order(self) -> Journey:
-        cities = {city_from_id(i) for leg in self.legs for i in leg.prefixed_ids()}
+        ids = [i for leg in self.legs for i in leg.prefixed_ids()]
+        ids += [nd.trip_id for nd in self.next_departures]
+        cities = {city_from_id(i) for i in ids}
         if len(cities) > 1:
             raise ValueError(f"legs mix cities: {sorted(c.value for c in cities)}")
         derived = next(iter(cities), None)
@@ -130,6 +160,14 @@ class Journey(StrictModel):
         for prev, nxt in zip(self.legs, self.legs[1:], strict=False):
             if nxt.depart < prev.arrive:
                 raise ValueError(f"leg {nxt.leg_id} departs before leg {prev.leg_id} arrives")
+
+        if self.next_departures:
+            boarding = next((leg for leg in self.legs if leg.mode in TRANSIT_MODES), None)
+            if boarding is None:
+                raise ValueError("next_departures needs a transit leg")
+            times = [boarding.depart, *(nd.depart for nd in self.next_departures)]
+            if any(later <= earlier for earlier, later in zip(times, times[1:], strict=False)):
+                raise ValueError("next_departures must be later than the journey's, in order")
         return self
 
     @property

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://travel-agent.local/contracts/agents/booking_response.json",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "$defs": {
     "Accessibility": {
       "additionalProperties": false,
@@ -116,6 +116,15 @@
           "default": null,
           "description": "encoded polyline, display only (O3)",
           "title": "Polyline"
+        },
+        "next_departures": {
+          "description": "Up to 3 later departures of this same journey (same legs and stops), earliest first; empty for walk, auto and cab journeys. Optional, added after Document 2.",
+          "items": {
+            "$ref": "#/$defs/NextDeparture"
+          },
+          "maxItems": 3,
+          "title": "Next Departures",
+          "type": "array"
         }
       },
       "required": [
@@ -412,6 +421,45 @@
       ],
       "title": "Mode",
       "type": "string"
+    },
+    "NextDeparture": {
+      "additionalProperties": false,
+      "description": "A later bus/train for the same journey: same legs, same stops, departing later.\n\nAdded after Document 2 (additive and optional). Agent 6 compares these with the journey's own\ndeparture to decide take-now or wait.",
+      "properties": {
+        "trip_id": {
+          "description": "trip of the first transit leg",
+          "examples": [
+            "PUN:125_0819_01"
+          ],
+          "title": "Trip Id",
+          "type": "string"
+        },
+        "depart": {
+          "description": "when that vehicle leaves the boarding stop",
+          "examples": [
+            "2026-11-10T07:40:00+05:30"
+          ],
+          "format": "date-time",
+          "title": "Depart",
+          "type": "string"
+        },
+        "arrive": {
+          "description": "arrival at the destination when taking it",
+          "examples": [
+            "2026-11-10T07:40:00+05:30"
+          ],
+          "format": "date-time",
+          "title": "Arrive",
+          "type": "string"
+        }
+      },
+      "required": [
+        "trip_id",
+        "depart",
+        "arrive"
+      ],
+      "title": "NextDeparture",
+      "type": "object"
     },
     "Ticket": {
       "additionalProperties": false,

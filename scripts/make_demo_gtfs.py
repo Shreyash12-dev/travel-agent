@@ -13,8 +13,10 @@ How the timetable is made (all deterministic, no randomness):
 - First departure 06:00, last departure no later than 22:00 from each end.
 - Gap between departures depends on the hour: 10 min in peaks (08-11, 17-21), 15 min in the
   shoulder hours (07, 11, 16, 21), 20 min otherwise. Same peak windows as app/stubs/_base.py.
-- Running time between two stops = straight-line distance x ROAD_FACTOR / speed for that hour
-  (slower in peaks) + DWELL_S at the stop. Times are rounded to whole minutes.
+- Running time between two stops = straight-line distance x ROAD_FACTOR / average speed for
+  the hour the trip starts: 13 km/h in the peaks (same windows as above), 16 km/h otherwise.
+  These are AVERAGE speeds including time standing at stops, typical of city buses in Pune
+  traffic, so there is no separate dwell time. Times are rounded to whole minutes.
 - One service_id (DAILY) runs every day of the week.
 
 IDs inside the GTFS are plain (stop "SWARGATE", route "125"). OTP adds the feedId from
@@ -52,10 +54,9 @@ HEADWAY_SHOULDER_MIN = 15
 HEADWAY_OFFPEAK_MIN = 20
 
 ROAD_FACTOR = 1.3  # roads are ~30 % longer than the straight line between stops
-SPEED_KMH_PEAK = 15.0
-SPEED_KMH_SHOULDER = 18.0
-SPEED_KMH_OFFPEAK = 22.0
-DWELL_S = 30  # time the bus stands at each intermediate stop
+# average speeds including stops (no separate dwell time)
+SPEED_KMH_PEAK = 13.0
+SPEED_KMH_OFFPEAK = 16.0
 
 
 @dataclass(frozen=True)
@@ -185,11 +186,8 @@ def headway_min(hour: int) -> int:
 
 
 def speed_kmh(hour: int) -> float:
-    if is_peak(hour):
-        return SPEED_KMH_PEAK
-    if is_shoulder(hour):
-        return SPEED_KMH_SHOULDER
-    return SPEED_KMH_OFFPEAK
+    """Average speed (stops included) for a trip starting in this hour."""
+    return SPEED_KMH_PEAK if is_peak(hour) else SPEED_KMH_OFFPEAK
 
 
 def departure_minutes() -> list[int]:
@@ -216,7 +214,7 @@ def stop_offsets_s(stops: list[Stop], hour: int) -> list[int]:
     elapsed = 0.0
     offsets = [0]
     for prev, cur in zip(stops, stops[1:], strict=False):
-        elapsed += haversine_km(prev, cur) * ROAD_FACTOR / speed_kmh(hour) * 3600 + DWELL_S
+        elapsed += haversine_km(prev, cur) * ROAD_FACTOR / speed_kmh(hour) * 3600
         offsets.append(round(elapsed / 60) * 60)
     return offsets
 

@@ -9,14 +9,19 @@ import zipfile
 from datetime import date
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 from make_demo_gtfs import (  # noqa: E402
+    ROAD_FACTOR,
     ROUTES,
     STOPS,
     build_feed,
     departure_minutes,
+    haversine_km,
     headway_min,
+    stop_offsets_s,
     write_zip,
 )
 
@@ -88,3 +93,14 @@ def test_feed_is_labelled_demo_and_runs_every_day(tmp_path: Path) -> None:
         assert "is_demo = true" in zf.read("README_DEMO.txt").decode()
         stops = list(csv.DictReader(io.StringIO(zf.read("stops.txt").decode())))
     assert len(stops) == len(STOPS)
+
+
+def test_average_bus_speed_is_13_kmh_in_peaks_and_16_otherwise() -> None:
+    by_id = {s.stop_id: s for s in STOPS}
+    for route in ROUTES:
+        stops = [by_id[i] for i in route.stop_ids]
+        road_km = sum(haversine_km(a, b) for a, b in zip(stops, stops[1:], strict=False))
+        road_km *= ROAD_FACTOR
+        for hour, expected in ((9, 13.0), (18, 13.0), (13, 16.0), (7, 16.0), (21, 16.0)):
+            hours = stop_offsets_s(stops, hour)[-1] / 3600
+            assert road_km / hours == pytest.approx(expected, abs=0.6), (route.route_id, hour)

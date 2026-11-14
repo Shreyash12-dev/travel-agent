@@ -98,7 +98,19 @@
         "variants": [
           "walk_last_mile"
         ],
-        "polyline": "}sfmBgzctL~A{G`BcIvCqMdDaQfE_ThFoVxFkXzGaZ|HwZ~I}[`KsZbLq[dMoZ"
+        "polyline": "}sfmBgzctL~A{G`BcIvCqMdDaQfE_ThFoVxFkXzGaZ|HwZ~I}[`KsZbLq[dMoZ",
+        "next_departures": [
+          {
+            "trip_id": "PUN:125_0819_01",
+            "depart": "2026-11-10T08:19:00+05:30",
+            "arrive": "2026-11-10T08:59:00+05:30"
+          },
+          {
+            "trip_id": "PUN:125_0830_01",
+            "depart": "2026-11-10T08:30:00+05:30",
+            "arrive": "2026-11-10T09:12:00+05:30"
+          }
+        ]
       },
       "metrics": {
         "time_min_p50": 46,
