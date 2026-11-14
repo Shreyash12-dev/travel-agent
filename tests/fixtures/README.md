@@ -1,0 +1,79 @@
+# Fixtures
+
+Example JSON for every endpoint the app calls, plus the shared agent objects. Use `api/` to build the
+frontend mock server; every file validates against its Pydantic model (tests/contract/test_fixtures.py)
+and against the JSON Schema of the same name in `contracts/agents/`.
+
+All times are ISO 8601 with `+05:30`. Every GTFS id starts with the city prefix `PUN:`, `MUM:` or
+`NSK:`. Money is rupees (`_inr`), distances metres (`_m`), durations minutes (`_min`), probabilities
+and scores 0 to 1. Crowd is `Low`, `Medium`, `High` plus `crowd_score`; safety 1 is safest.
+
+## The worked example
+
+Every `plan_*` file tells the same story from the guides: at 08:05 the user is at Hinjewadi Phase 1
+with Rs 100, must reach COEP by 09:00 and does not want to walk much.
+
+| Journey | What it is | Outcome |
+|---------|-----------|---------|
+| j_001 | Walk 350 m, Bus 125, walk 120 m. Rs 35, 46 min, 88 % on time | **Rank 1** |
+| j_002 | Same bus to Shivajinagar, auto for the last 1.1 km. Rs 70 (estimate) | Rank 2 |
+| j_003 | Bus 110 + Bus 5 with one transfer. Rs 25, 56 min, packed | Rank 3 |
+| j_007 | Metro + auto, Rs 120 | removed: `over_budget` |
+| j_011 | Bus 350 via Baner, 55 % on time | removed: `low_on_time_prob` |
+| j_004 | Bus 125 at 08:30, arrives 09:12 | removed: `too_late` |
+
+## api/ — one file per endpoint
+
+| Endpoint | Direction | Fixture | Schema (contracts/agents) |
+|----------|-----------|---------|---------------------------|
+| POST /v1/plan | request, typed text | `api/plan_request_text.json` | `plan_request.json` |
+| POST /v1/plan | request, sliders/form (O1) | `api/plan_request_form.json` | `plan_request.json` |
+| POST /v1/plan | request, voice | `api/plan_request_voice.json` | `plan_request.json` |
+| POST /v1/plan | response `status: ok` | `api/plan_response_ok.json` | `final_response.json` |
+| POST /v1/plan | response `status: clarify` | `api/plan_response_clarify.json` | `final_response.json` |
+| POST /v1/plan | response `status: error` | `api/plan_response_error.json` | `final_response.json` |
+| POST /v1/book | request | `api/book_request.json` | `booking_request.json` |
+| POST /v1/book | response | `api/book_response.json` | `booking_response.json` |
+| GET /v1/bookings/{id} | response (adds `journey`) | `api/booking_detail.json` | `booking_response.json` |
+| GET /v1/bookings | response | `api/bookings_list.json` | `bookings_list.json` |
+| POST /v1/feedback | request | `api/feedback_request.json` | `feedback_request.json` |
+| POST /v1/feedback | response | `api/feedback_response.json` | `feedback_response.json` |
+| GET /v1/config | response | `api/config.json` | `config.json` |
+| GET /v1/me/preferences | response | `api/preferences.json` | `preferences.json` |
+| PUT /v1/me/preferences | request (partial) | `api/preferences_update.json` | `preferences_update.json` |
+| GET /v1/places/suggest | response | `api/places_suggest.json` | `places_suggest.json` |
+| GET /v1/alerts?booking_id= | response | `api/alerts.json` | `alerts.json` |
+| any endpoint, HTTP 4xx/5xx | error body | `api/error_response.json` | `error_response.json` |
+
+Auth responses (`/v1/auth/otp/request`, `/v1/auth/otp/verify`, `/v1/auth/refresh`) are small and
+documented by the live OpenAPI page at `/docs`; with `DEMO_MODE=true` the OTP `123456` logs in any
+phone number.
+
+## What to read in `plan_response_ok.json`
+
+- `recommendations[]` in rank order: `rank`, `score`, `journey`, `metrics`, `reasons`, and
+  `model_versions` (turn into plain words for the "How we estimated this" section).
+- Display fields (open item O3), all optional and never used for logic: `stop_name`, `lat`, `lon`
+  on every `from`/`to`, `route_short_name` on transit legs, one encoded `polyline` per journey.
+- `metrics.safety_factors` (open item O4): lighting, activity, police_distance, user_reports.
+- `metrics.cost_is_estimate`: show `~Rs 70`. `last_mile.is_estimate`: Estimate tag on the card.
+- `removed[]` reasons: `over_budget`, `too_late`, `over_walk_limit`, `low_on_time_prob`; anything
+  else shows "Not suitable".
+- `reasons[]` codes: `cheapest`, `fastest`, `low_walk`, `safest`, `least_crowded`, `step_free` and
+  the pattern `NNpct_on_time`.
+- `next_bus_advice`: `arrives_in_min` counts from the request's `now`; `reason_code`
+  `estimate_from_schedule` means softer wording and a Schedule based tag.
+- `what_if[]` has four tabs; `latest_safe_departure` is the line under them.
+- `warnings[]`: `crowd_is_estimate`, `delay_is_estimate`, `safety_is_estimate`, `fare_is_estimate`,
+  `live_bus_missing`, `traffic_unavailable`, `llm_parse_failed`. Unknown codes go to the debug log.
+- `status: clarify` carries `clarification_question`; resend the answer as text with the same
+  `request_id`. `status: error` carries `error.code` and `error.message`; show Retry with the same
+  `request_id`.
+
+## Other folders
+
+- `parsed_request.json`, `journey.json`, `journey_with_last_mile.json`, `scored_journey.json`,
+  `final_response.json`, `plan_request.json`: the Document 2 examples, used by the backend's own
+  schema tests.
+- `models/`: sample input batches for the seven ML models (`/predict/*`), used by the stub contract
+  tests and shared with the ML person.

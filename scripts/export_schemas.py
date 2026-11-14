@@ -1,4 +1,4 @@
-"""Export the four agent contracts (JSON Schema) from app/schemas to contracts/agents/.
+"""Export the agent contracts and the API response shapes (JSON Schema) to contracts/agents/.
 
 Run: python scripts/export_schemas.py        (also: make schemas)
 Check only: python scripts/export_schemas.py --check   (exit 1 if a file is out of date)
@@ -16,14 +16,16 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app.schemas import CONTRACT_MODELS  # noqa: E402
+from app.schemas import API_MODELS, CONTRACT_MODELS  # noqa: E402
+
+ALL_MODELS = {**CONTRACT_MODELS, **API_MODELS}
 
 OUT_DIR = ROOT / "contracts" / "agents"
 CONTRACT_VERSION = "1.0.0"
 
 
 def build_schema(name: str) -> dict[str, Any]:
-    model = CONTRACT_MODELS[name]
+    model = ALL_MODELS[name]
     schema = model.model_json_schema(by_alias=True)
     ordered: dict[str, Any] = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -42,7 +44,7 @@ def main(argv: list[str]) -> int:
     check_only = "--check" in argv
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     stale: list[str] = []
-    for name in CONTRACT_MODELS:
+    for name in ALL_MODELS:
         path = OUT_DIR / f"{name}.json"
         text = render(name)
         if check_only:

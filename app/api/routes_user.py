@@ -2,58 +2,18 @@
 
 from __future__ import annotations
 
-from typing import Literal
-
 from fastapi import APIRouter
-from pydantic import BaseModel, Field
 
 from app.api.deps import CurrentUser, SessionDep, SettingsDep
 from app.data.models import UserPreferences
-from app.schemas.common import (
-    DEFAULT_MAX_WALK_M,
-    DEFAULT_WEIGHTS,
-    NIGHT_WEIGHTS,
-    City,
-    Language,
-    StrictModel,
-    Weights,
-)
+from app.schemas.common import DEFAULT_MAX_WALK_M, DEFAULT_WEIGHTS, NIGHT_WEIGHTS, Language, Weights
+from app.schemas.user import BBoxOut, CityOut, ConfigOut, PreferencesIn, PreferencesOut
 from app.utils.geo import CITIES
 
 router = APIRouter(prefix="/v1", tags=["user"])
 
-NightMode = Literal["auto", "on", "off"]
-
 
 # ------------------------------------------------------------------ /v1/config
-
-
-class BBoxOut(BaseModel):
-    min_lat: float
-    min_lon: float
-    max_lat: float
-    max_lon: float
-
-
-class CityOut(BaseModel):
-    id: City
-    name: str
-    id_prefix: str
-    bbox: BBoxOut
-    center: dict[str, float]
-
-
-class ConfigOut(BaseModel):
-    show_p_on_time: bool
-    voice_enabled: bool
-    demo_mode: bool
-    default_weights: Weights
-    night_weights: Weights
-    default_max_walk_m: int
-    languages: list[Language]
-    cities: list[CityOut]
-    max_extra_wait_min: int
-    plan_rate_limit_per_min: int
 
 
 @router.get("/config", response_model=ConfigOut)
@@ -87,25 +47,6 @@ def get_config(settings: SettingsDep) -> ConfigOut:
 
 
 # ------------------------------------------------------------------ /v1/me/preferences
-
-
-class PreferencesOut(BaseModel):
-    weights: Weights
-    max_walk_m: int
-    language: Language
-    night_mode: NightMode
-    voice_replies: bool
-
-
-class PreferencesIn(StrictModel):
-    """Partial update: only the fields sent change. Weights are validated by the shared schema
-    (exactly six keys summing to 1; normalised within 1e-6, otherwise rejected)."""
-
-    weights: Weights | None = None
-    max_walk_m: int | None = Field(default=None, ge=0, le=5000)
-    language: Language | None = None
-    night_mode: NightMode | None = None
-    voice_replies: bool | None = None
 
 
 def _to_out(prefs: UserPreferences | None, language: str) -> PreferencesOut:

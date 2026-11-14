@@ -8,10 +8,12 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from app.schemas.common import (
+    City,
     CrowdLevel,
     IstDatetime,
     Language,
     Minutes,
+    ModelName,
     NonNegInt,
     PrefixedId,
     Probability,
@@ -32,6 +34,9 @@ class Recommendation(StrictModel):
     metrics: Metrics
     reasons: list[str] = Field(
         default_factory=list, description="codes, e.g. cheapest, low_walk, 88pct_on_time"
+    )
+    model_versions: dict[ModelName, str] | None = Field(
+        default=None, description="which model answered each metric (S08 'How we estimated this')"
     )
 
 
@@ -125,14 +130,75 @@ class Ticket(StrictModel):
         return self
 
 
+BookingStatus = Literal["confirmed", "cancelled", "expired", "completed"]
+
+
 class BookingResponse(StrictModel):
-    """Booking agent (Agent 8) output."""
+    """Booking agent (Agent 8) output; also GET /v1/bookings/{id} with the optional journey."""
 
     booking_id: str = Field(min_length=1)
-    status: Literal["confirmed", "cancelled", "expired"]
+    status: BookingStatus
     is_demo: bool = True
     ticket: Ticket
     total_cost_inr: Rupees
+    request_id: str | None = Field(default=None, description="open item O2")
+    journey: Journey | None = Field(default=None, description="present on GET /v1/bookings/{id}")
+    created_at: IstDatetime | None = None
+
+
+class BookingSummary(StrictModel):
+    """One row of GET /v1/bookings (S15 trip history)."""
+
+    booking_id: str = Field(min_length=1)
+    status: BookingStatus
+    is_demo: bool = True
+    request_id: str
+    journey_id: str
+    route_summary: str = Field(description="e.g. Walk 350 m > Bus 125 > Walk 120 m")
+    depart: IstDatetime
+    arrive: IstDatetime
+    total_cost_inr: Rupees
+    passengers: int = Field(ge=1)
+    has_feedback: bool = Field(description="false shows the Rate this ride button")
+    created_at: IstDatetime
+
+
+class BookingsListResponse(StrictModel):
+    bookings: list[BookingSummary] = Field(default_factory=list)
+
+
+class PlaceSuggestion(StrictModel):
+    """One row of GET /v1/places/suggest."""
+
+    name: str = Field(min_length=1, description="display name in the requested language")
+    lat: float = Field(ge=-90.0, le=90.0)
+    lon: float = Field(ge=-180.0, le=180.0)
+    kind: str = Field(description="college, it_park, station, temple, market, area, stop ...")
+    city: City
+    name_en: str | None = None
+    source: Literal["gazetteer", "stops", "geocoder"] = "gazetteer"
+
+
+class PlacesSuggestResponse(StrictModel):
+    query: str
+    suggestions: list[PlaceSuggestion] = Field(default_factory=list)
+
+
+class Alert(StrictModel):
+    """Monitoring agent (Agent 9) output row, GET /v1/alerts."""
+
+    id: int
+    booking_id: str
+    type: str = Field(description="delay, crowd, cancellation, reroute ...")
+    message: str
+    suggested_action: str | None = Field(default=None, description="rebook, wait_next, none ...")
+    read: bool = False
+    created_at: IstDatetime
+
+
+class AlertsResponse(StrictModel):
+    booking_id: str
+    alerts: list[Alert] = Field(default_factory=list)
 
 
 class FeedbackResponse(StrictModel):

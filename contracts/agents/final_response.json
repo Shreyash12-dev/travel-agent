@@ -679,6 +679,33 @@
           },
           "title": "Reasons",
           "type": "array"
+        },
+        "model_versions": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "propertyNames": {
+                "enum": [
+                  "crowd",
+                  "delay",
+                  "eta",
+                  "safety",
+                  "lastmile",
+                  "fare",
+                  "rank"
+                ]
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "which model answered each metric (S08 'How we estimated this')",
+          "title": "Model Versions"
         }
       },
       "required": [

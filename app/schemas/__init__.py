@@ -25,18 +25,25 @@ from app.schemas.request import (
     UserDefaults,
 )
 from app.schemas.response import (
+    Alert,
+    AlertsResponse,
     BookingResponse,
+    BookingsListResponse,
+    BookingSummary,
     ErrorResponse,
     FeedbackResponse,
     FinalResponse,
     NextBusAdvice,
     NextBusOption,
+    PlacesSuggestResponse,
+    PlaceSuggestion,
     Recommendation,
     RemovedJourney,
     Ticket,
     WhatIfOption,
 )
 from app.schemas.scoring import Metrics, ScoredJourney
+from app.schemas.user import ConfigOut, PreferencesIn, PreferencesOut
 
 # The four agent contracts exported to contracts/agents/ (Backend Guide section 7).
 CONTRACT_MODELS: dict[str, type[StrictModel]] = {
@@ -46,12 +53,34 @@ CONTRACT_MODELS: dict[str, type[StrictModel]] = {
     "final_response": FinalResponse,
 }
 
+# Support-endpoint shapes for the frontend (open item O7), exported next to the agent contracts.
+API_MODELS: dict[str, type[StrictModel]] = {
+    "plan_request": PlanRequest,
+    "booking_request": BookingRequest,
+    "booking_response": BookingResponse,
+    "bookings_list": BookingsListResponse,
+    "feedback_request": FeedbackRequest,
+    "feedback_response": FeedbackResponse,
+    "config": ConfigOut,
+    "preferences": PreferencesOut,
+    "preferences_update": PreferencesIn,
+    "places_suggest": PlacesSuggestResponse,
+    "alerts": AlertsResponse,
+    "error_response": ErrorResponse,
+}
+
 __all__ = [
+    "API_MODELS",
     "IST",
     "Accessibility",
+    "Alert",
+    "AlertsResponse",
     "BookingRequest",
     "BookingResponse",
+    "BookingSummary",
+    "BookingsListResponse",
     "CONTRACT_MODELS",
+    "ConfigOut",
     "City",
     "Constraints",
     "Coordinates",
@@ -72,7 +101,11 @@ __all__ = [
     "NextBusOption",
     "ParsedRequest",
     "Place",
+    "PlaceSuggestion",
+    "PlacesSuggestResponse",
     "PlanRequest",
+    "PreferencesIn",
+    "PreferencesOut",
     "Recommendation",
     "RemovedJourney",
     "ScoredJourney",

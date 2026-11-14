@@ -1,0 +1,529 @@
+{
+  "request_id": "r_8f21",
+  "language": "en",
+  "status": "ok",
+  "recommendations": [
+    {
+      "rank": 1,
+      "score": 0.81,
+      "journey": {
+        "journey_id": "j_001",
+        "city": "pune",
+        "legs": [
+          {
+            "leg_id": "l1",
+            "mode": "walk",
+            "from": {
+              "name": "Origin",
+              "lat": 18.5913,
+              "lon": 73.7389
+            },
+            "to": {
+              "stop_id": "PUN:S_2231",
+              "stop_name": "Hinjewadi Phase 1 Chowk",
+              "lat": 18.592,
+              "lon": 73.741
+            },
+            "depart": "2026-11-10T08:05:00+05:30",
+            "arrive": "2026-11-10T08:10:00+05:30",
+            "distance_m": 350
+          },
+          {
+            "leg_id": "l2",
+            "mode": "bus",
+            "route_id": "PUN:125",
+            "trip_id": "PUN:125_0810_01",
+            "from": {
+              "stop_id": "PUN:S_2231",
+              "stop_name": "Hinjewadi Phase 1 Chowk",
+              "lat": 18.592,
+              "lon": 73.741
+            },
+            "to": {
+              "stop_id": "PUN:S_3302",
+              "stop_name": "COEP Gate",
+              "lat": 18.53,
+              "lon": 73.8558
+            },
+            "depart": "2026-11-10T08:10:00+05:30",
+            "arrive": "2026-11-10T08:48:00+05:30",
+            "distance_m": 15200,
+            "stop_sequence": 12,
+            "stops_total": 30,
+            "route_short_name": "125"
+          },
+          {
+            "leg_id": "l3",
+            "mode": "walk",
+            "from": {
+              "stop_id": "PUN:S_3302",
+              "stop_name": "COEP Gate",
+              "lat": 18.53,
+              "lon": 73.8558
+            },
+            "to": {
+              "name": "COEP",
+              "lat": 18.5293,
+              "lon": 73.8568
+            },
+            "depart": "2026-11-10T08:48:00+05:30",
+            "arrive": "2026-11-10T08:50:00+05:30",
+            "distance_m": 120
+          }
+        ],
+        "transfers": 0,
+        "scheduled_total_min": 45,
+        "first_mile": {
+          "mode": "walk",
+          "distance_m": 350,
+          "duration_min": 5,
+          "cost_inr": 0,
+          "wait_p50_min": 0,
+          "accessibility": {
+            "step_free": true,
+            "footpath_quality": "good"
+          }
+        },
+        "last_mile": {
+          "mode": "walk",
+          "distance_m": 120,
+          "duration_min": 2,
+          "cost_inr": 0,
+          "wait_p50_min": 0,
+          "accessibility": {
+            "step_free": true,
+            "footpath_quality": "good"
+          }
+        },
+        "variants": [
+          "walk_last_mile"
+        ],
+        "polyline": "}sfmBgzctL~A{G`BcIvCqMdDaQfE_ThFoVxFkXzGaZ|HwZ~I}[`KsZbLq[dMoZ"
+      },
+      "metrics": {
+        "time_min_p50": 46,
+        "time_min_p90": 58,
+        "p_on_time": 0.88,
+        "total_cost_inr": 35,
+        "cost_is_estimate": false,
+        "crowd_level": "Medium",
+        "crowd_score": 0.55,
+        "seat_chance": 0.4,
+        "safety_score": 0.72,
+        "walk_m": 470,
+        "accessibility": {
+          "step_free": true,
+          "footpath_quality": "good"
+        },
+        "safety_factors": {
+          "lighting": 0.8,
+          "activity": 0.75,
+          "police_distance": 0.7,
+          "user_reports": 0.7
+        }
+      },
+      "reasons": [
+        "cheapest",
+        "low_walk",
+        "88pct_on_time"
+      ],
+      "model_versions": {
+        "crowd": "crowd-v0.1.0-rules",
+        "delay": "delay-v0.1.0-buffer",
+        "safety": "safety-v0.1.0-osm-weights",
+        "fare": "fare-v1-rto"
+      }
+    },
+    {
+      "rank": 2,
+      "score": 0.66,
+      "journey": {
+        "journey_id": "j_002",
+        "city": "pune",
+        "legs": [
+          {
+            "leg_id": "l1",
+            "mode": "walk",
+            "from": {
+              "name": "Origin",
+              "lat": 18.5913,
+              "lon": 73.7389
+            },
+            "to": {
+              "stop_id": "PUN:S_2231",
+              "stop_name": "Hinjewadi Phase 1 Chowk",
+              "lat": 18.592,
+              "lon": 73.741
+            },
+            "depart": "2026-11-10T08:05:00+05:30",
+            "arrive": "2026-11-10T08:10:00+05:30",
+            "distance_m": 350
+          },
+          {
+            "leg_id": "l2",
+            "mode": "bus",
+            "route_id": "PUN:125",
+            "trip_id": "PUN:125_0810_01",
+            "from": {
+              "stop_id": "PUN:S_2231",
+              "stop_name": "Hinjewadi Phase 1 Chowk",
+              "lat": 18.592,
+              "lon": 73.741
+            },
+            "to": {
+              "stop_id": "PUN:S_3290",
+              "stop_name": "Shivajinagar Bus Stand",
+              "lat": 18.5314,
+              "lon": 73.847
+            },
+            "depart": "2026-11-10T08:10:00+05:30",
+            "arrive": "2026-11-10T08:40:00+05:30",
+            "distance_m": 13900,
+            "stop_sequence": 12,
+            "stops_total": 30,
+            "route_short_name": "125"
+          },
+          {
+            "leg_id": "l3",
+            "mode": "auto",
+            "from": {
+              "stop_id": "PUN:S_3290",
+              "stop_name": "Shivajinagar Bus Stand",
+              "lat": 18.5314,
+              "lon": 73.847
+            },
+            "to": {
+              "name": "COEP",
+              "lat": 18.5293,
+              "lon": 73.8568
+            },
+            "depart": "2026-11-10T08:46:00+05:30",
+            "arrive": "2026-11-10T08:52:00+05:30",
+            "distance_m": 1100
+          }
+        ],
+        "transfers": 0,
+        "scheduled_total_min": 47,
+        "first_mile": {
+          "mode": "walk",
+          "distance_m": 350,
+          "duration_min": 5,
+          "cost_inr": 0,
+          "wait_p50_min": 0,
+          "accessibility": {
+            "step_free": true,
+            "footpath_quality": "good"
+          }
+        },
+        "last_mile": {
+          "mode": "auto",
+          "distance_m": 1100,
+          "duration_min": 6,
+          "cost_inr": 35,
+          "wait_p50_min": 6,
+          "availability_prob": 0.78,
+          "is_estimate": true
+        },
+        "variants": [
+          "walk_last_mile",
+          "auto_last_mile"
+        ],
+        "polyline": "}sfmBgzctL~A{G`BcIvCqMdDaQfE_ThFoVxFkXzGaZ|HwZ~I}["
+      },
+      "metrics": {
+        "time_min_p50": 49,
+        "time_min_p90": 63,
+        "p_on_time": 0.84,
+        "total_cost_inr": 70,
+        "cost_is_estimate": true,
+        "crowd_level": "Medium",
+        "crowd_score": 0.55,
+        "seat_chance": 0.4,
+        "safety_score": 0.74,
+        "walk_m": 350,
+        "accessibility": {
+          "step_free": true,
+          "footpath_quality": "good"
+        },
+        "safety_factors": {
+          "lighting": 0.8,
+          "activity": 0.8,
+          "police_distance": 0.7,
+          "user_reports": 0.7
+        }
+      },
+      "reasons": [
+        "fastest",
+        "low_walk",
+        "step_free"
+      ],
+      "model_versions": {
+        "crowd": "crowd-v0.1.0-rules",
+        "delay": "delay-v0.1.0-buffer",
+        "safety": "safety-v0.1.0-osm-weights",
+        "fare": "fare-v1-rto",
+        "eta": "eta-v0.1.0-passthrough",
+        "lastmile": "lastmile-v0.1.0-rules"
+      }
+    },
+    {
+      "rank": 3,
+      "score": 0.58,
+      "journey": {
+        "journey_id": "j_003",
+        "city": "pune",
+        "legs": [
+          {
+            "leg_id": "l1",
+            "mode": "walk",
+            "from": {
+              "name": "Origin",
+              "lat": 18.5913,
+              "lon": 73.7389
+            },
+            "to": {
+              "stop_id": "PUN:S_2231",
+              "stop_name": "Hinjewadi Phase 1 Chowk",
+              "lat": 18.592,
+              "lon": 73.741
+            },
+            "depart": "2026-11-10T08:05:00+05:30",
+            "arrive": "2026-11-10T08:08:00+05:30",
+            "distance_m": 200
+          },
+          {
+            "leg_id": "l2",
+            "mode": "bus",
+            "route_id": "PUN:110",
+            "trip_id": "PUN:110_0808_02",
+            "from": {
+              "stop_id": "PUN:S_2231",
+              "stop_name": "Hinjewadi Phase 1 Chowk",
+              "lat": 18.592,
+              "lon": 73.741
+            },
+            "to": {
+              "stop_id": "PUN:S_2410",
+              "stop_name": "Baner Phata",
+              "lat": 18.559,
+              "lon": 73.787
+            },
+            "depart": "2026-11-10T08:08:00+05:30",
+            "arrive": "2026-11-10T08:27:00+05:30",
+            "distance_m": 7800,
+            "stop_sequence": 4,
+            "stops_total": 22,
+            "route_short_name": "110"
+          },
+          {
+            "leg_id": "l3",
+            "mode": "walk",
+            "from": {
+              "stop_id": "PUN:S_2410",
+              "stop_name": "Baner Phata",
+              "lat": 18.559,
+              "lon": 73.787
+            },
+            "to": {
+              "stop_id": "PUN:S_2605",
+              "stop_name": "Aundh Gaon",
+              "lat": 18.56,
+              "lon": 73.808
+            },
+            "depart": "2026-11-10T08:27:00+05:30",
+            "arrive": "2026-11-10T08:30:00+05:30",
+            "distance_m": 150
+          },
+          {
+            "leg_id": "l4",
+            "mode": "bus",
+            "route_id": "PUN:5",
+            "trip_id": "PUN:5_0833_01",
+            "from": {
+              "stop_id": "PUN:S_2605",
+              "stop_name": "Aundh Gaon",
+              "lat": 18.56,
+              "lon": 73.808
+            },
+            "to": {
+              "stop_id": "PUN:S_3302",
+              "stop_name": "COEP Gate",
+              "lat": 18.53,
+              "lon": 73.8558
+            },
+            "depart": "2026-11-10T08:33:00+05:30",
+            "arrive": "2026-11-10T08:57:00+05:30",
+            "distance_m": 9100,
+            "stop_sequence": 7,
+            "stops_total": 19,
+            "route_short_name": "5"
+          },
+          {
+            "leg_id": "l5",
+            "mode": "walk",
+            "from": {
+              "stop_id": "PUN:S_3302",
+              "stop_name": "COEP Gate",
+              "lat": 18.53,
+              "lon": 73.8558
+            },
+            "to": {
+              "name": "COEP",
+              "lat": 18.5293,
+              "lon": 73.8568
+            },
+            "depart": "2026-11-10T08:57:00+05:30",
+            "arrive": "2026-11-10T08:59:00+05:30",
+            "distance_m": 120
+          }
+        ],
+        "transfers": 1,
+        "scheduled_total_min": 54,
+        "first_mile": {
+          "mode": "walk",
+          "distance_m": 200,
+          "duration_min": 3,
+          "cost_inr": 0,
+          "wait_p50_min": 0,
+          "accessibility": {
+            "step_free": false,
+            "footpath_quality": "fair"
+          }
+        },
+        "last_mile": {
+          "mode": "walk",
+          "distance_m": 120,
+          "duration_min": 2,
+          "cost_inr": 0,
+          "wait_p50_min": 0,
+          "accessibility": {
+            "step_free": true,
+            "footpath_quality": "good"
+          }
+        },
+        "variants": [
+          "walk_last_mile"
+        ],
+        "polyline": "}sfmBgzctLjBuH~CcOnEcSxF_VdHqX|IaZ~K_["
+      },
+      "metrics": {
+        "time_min_p50": 56,
+        "time_min_p90": 71,
+        "p_on_time": 0.74,
+        "total_cost_inr": 25,
+        "cost_is_estimate": false,
+        "crowd_level": "High",
+        "crowd_score": 0.82,
+        "seat_chance": 0.1,
+        "safety_score": 0.66,
+        "walk_m": 470,
+        "accessibility": {
+          "step_free": false,
+          "footpath_quality": "fair"
+        },
+        "safety_factors": {
+          "lighting": 0.7,
+          "activity": 0.7,
+          "police_distance": 0.65,
+          "user_reports": 0.6
+        }
+      },
+      "reasons": [
+        "cheapest",
+        "74pct_on_time"
+      ],
+      "model_versions": {
+        "crowd": "crowd-v0.1.0-rules",
+        "delay": "delay-v0.1.0-buffer",
+        "safety": "safety-v0.1.0-osm-weights",
+        "fare": "fare-v1-rto"
+      }
+    }
+  ],
+  "removed": [
+    {
+      "journey_id": "j_007",
+      "reason": "over_budget"
+    },
+    {
+      "journey_id": "j_011",
+      "reason": "low_on_time_prob"
+    },
+    {
+      "journey_id": "j_004",
+      "reason": "too_late"
+    }
+  ],
+  "next_bus_advice": {
+    "decision": "wait",
+    "extra_wait_min": 9,
+    "reason_code": "next_bus_less_crowded",
+    "buses": [
+      {
+        "trip_id": "PUN:125_0810_01",
+        "arrives_in_min": 5,
+        "crowd_level": "High",
+        "seat_chance": 0.05,
+        "route_short_name": "125"
+      },
+      {
+        "trip_id": "PUN:125_0819_01",
+        "arrives_in_min": 14,
+        "crowd_level": "Medium",
+        "seat_chance": 0.6,
+        "route_short_name": "125"
+      },
+      {
+        "trip_id": "PUN:125_0830_01",
+        "arrives_in_min": 25,
+        "crowd_level": "Medium",
+        "seat_chance": 0.5,
+        "route_short_name": "125"
+      }
+    ],
+    "p_on_time_if_wait": 0.84
+  },
+  "what_if": [
+    {
+      "label": "Leave now",
+      "depart": "2026-11-10T08:05:00+05:30",
+      "time_min": 46,
+      "cost_inr": 35,
+      "crowd_level": "Medium",
+      "p_on_time": 0.88
+    },
+    {
+      "label": "Leave +20 min",
+      "depart": "2026-11-10T08:25:00+05:30",
+      "time_min": 55,
+      "cost_inr": 35,
+      "crowd_level": "High",
+      "p_on_time": 0.61
+    },
+    {
+      "label": "Peak",
+      "depart": "2026-11-10T08:30:00+05:30",
+      "time_min": 58,
+      "cost_inr": 35,
+      "crowd_level": "High",
+      "p_on_time": 0.55
+    },
+    {
+      "label": "After peak",
+      "depart": "2026-11-10T10:15:00+05:30",
+      "time_min": 41,
+      "cost_inr": 35,
+      "crowd_level": "Low",
+      "p_on_time": 0.02
+    }
+  ],
+  "latest_safe_departure": "2026-11-10T08:10:00+05:30",
+  "explanation_text": "Best: Bus 125 from Hinjewadi Phase 1 Chowk with 470 m of walking in total. Rs 35, about 46 min, 88% chance to arrive by 9:00. Metro + auto was removed: Rs 120 is over your Rs 100 limit.",
+  "audio_url": null,
+  "warnings": [
+    "crowd_is_estimate",
+    "delay_is_estimate",
+    "safety_is_estimate"
+  ],
+  "latency_ms": 1680
+}
