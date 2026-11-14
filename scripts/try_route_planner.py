@@ -1,31 +1,108 @@
-"""Run the Route planner agent (Agent 3) on Hinjewadi -> Swargate, departing after 08:15 on the
-next weekday, and print the candidates as a table: dep/arr door to door, "board" = when the bus
-leaves the stop, "next departures" = the next buses on the same legs (next_departures).
+"""Run Route planner (Agent 3) -> Last-mile (Agent 4) on real OTP, departing after 08:15 on the next
+weekday, and print the journeys and their first / last mile.
 
     docker compose up -d otp
-    python -m scripts.try_route_planner
+    python scripts/try_route_planner.py                      # both demo cases below
+    python scripts/try_route_planner.py --from 18.5590,73.7868 --to 18.5018,73.8636 --max-walk 300
+    python scripts/try_route_planner.py --max-walk 500        # demo cases with another limit
 
-Exit code 1 when OTP is down or nothing was found.
+Demo cases
+    1. Hinjewadi Phase 1 -> Swargate, app default walking limit (800 m)
+    2. Baner -> Swargate with max_walk_m 300: Baner has no bus in the demo GTFS, so the first
+       walk to the 125 at Aundh is long and the Last-mile agent adds an auto variant.
+
+--from / --to are "lat,lon" and go together; --max-walk is metres (the user's max_walk_m).
+Table 1, journeys: dep/arr door to door, "board" = when the bus leaves the stop, "next" = the next
+buses on the same legs. Table 2, first and last mile: mode, distance_m, wait_p50_min, fare_inr
+(the mile's cost_inr) and is_estimate.
+
+Exit code 1 when OTP is down, a point is outside the service area, or a case found nothing.
 """
 
 from __future__ import annotations
 
+import argparse
 import sys
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app.agents.route_planner import run  # noqa: E402
+from app.agents import last_mile, route_planner  # noqa: E402
 from app.agents.route_planner.dedupe import walk_m  # noqa: E402
-from app.core.errors import UpstreamDownError  # noqa: E402
-from app.schemas.common import DEFAULT_WEIGHTS, IST, TRANSIT_MODES, Place  # noqa: E402
-from app.schemas.journey import Journey  # noqa: E402
+from app.clients.model_client import ModelClient  # noqa: E402
+from app.clients.routing_client import RoutingClient  # noqa: E402
+from app.core.errors import AppError  # noqa: E402
+from app.schemas.common import (  # noqa: E402
+    DEFAULT_MAX_WALK_M,
+    DEFAULT_WEIGHTS,
+    IST,
+    TRANSIT_MODES,
+    Constraints,
+    Place,
+)
+from app.schemas.journey import Journey, MileLeg  # noqa: E402
 from app.schemas.request import ParsedRequest  # noqa: E402
 
 HINJEWADI = Place(name="Hinjewadi Phase 1", lat=18.5913, lon=73.7389)
+BANER = Place(name="Baner", lat=18.5590, lon=73.7868)
 SWARGATE = Place(name="Swargate", lat=18.5018, lon=73.8636)
+
+
+@dataclass(frozen=True)
+class Case:
+    origin: Place
+    destination: Place
+    max_walk_m: int | None = None  # None = the user stated nothing: app default applies
+
+
+DEMOS = (Case(HINJEWADI, SWARGATE), Case(BANER, SWARGATE, max_walk_m=300))
+
+
+# --------------------------------------------------------------------------- arguments
+
+
+def lat_lon(name: str) -> Callable[[str], Place]:
+    """argparse type: "lat,lon" -> Place called `name`."""
+
+    def parse(value: str) -> Place:
+        try:
+            lat, lon = (float(part) for part in value.split(","))
+            return Place(name=name, lat=lat, lon=lon)
+        except ValueError as exc:  # wrong format or out of range (pydantic ValidationError)
+            raise argparse.ArgumentTypeError(
+                f"expected lat,lon such as 18.5590,73.7868: {exc}"
+            ) from exc
+
+    return parse
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Route planner -> Last-mile on real OTP.")
+    parser.add_argument("--from", dest="origin", type=lat_lon("Origin"), metavar="LAT,LON")
+    parser.add_argument("--to", dest="destination", type=lat_lon("Destination"), metavar="LAT,LON")
+    parser.add_argument("--max-walk", dest="max_walk", type=int, metavar="M",
+                        help="max_walk_m in metres (default: 800 m app default)")  # fmt: skip
+    args = parser.parse_args(argv)
+    if (args.origin is None) != (args.destination is None):
+        parser.error("--from and --to go together")
+    if args.max_walk is not None and args.max_walk < 0:
+        parser.error("--max-walk must be 0 or more")
+    return args
+
+
+def cases(args: argparse.Namespace) -> list[Case]:
+    if args.origin is not None:
+        return [Case(args.origin, args.destination, args.max_walk)]
+    if args.max_walk is not None:
+        return [Case(c.origin, c.destination, args.max_walk) for c in DEMOS]
+    return list(DEMOS)
+
+
+# --------------------------------------------------------------------------- printing
 
 
 def next_weekday(today: date) -> date:
@@ -35,52 +112,91 @@ def next_weekday(today: date) -> date:
     return day
 
 
-def request(depart_after: datetime) -> ParsedRequest:
+def request(case: Case, depart_after: datetime) -> ParsedRequest:
     return ParsedRequest(
         request_id="r_try_route_planner",
         language="en",
-        origin=HINJEWADI,
-        destination=SWARGATE,
+        origin=case.origin,
+        destination=case.destination,
         depart_after=depart_after,
+        constraints=Constraints(max_walk_m=case.max_walk_m),
         weights=DEFAULT_WEIGHTS,
         confidence=1.0,
     )
 
 
-def row(journey: Journey) -> str:
+def journey_row(journey: Journey) -> str:
     modes = ">".join(str(leg.mode) for leg in journey.legs)
-    routes = ",".join(
-        leg.route_short_name or leg.route_id or "?"
-        for leg in journey.legs
-        if str(leg.mode) in TRANSIT_MODES
-    )
-    board = next((leg for leg in journey.legs if str(leg.mode) in TRANSIT_MODES), None)
-    buses = [board.depart] if board else []
-    nexts = " ".join(f"{t:%H:%M}" for t in (nd.depart for nd in journey.next_departures))
+    transit = [leg for leg in journey.legs if str(leg.mode) in TRANSIT_MODES]
+    routes = ",".join(leg.route_short_name or leg.route_id or "?" for leg in transit)
+    board = f"{transit[0].depart:%H:%M}" if transit else "-"
+    nexts = " ".join(f"{nd.depart:%H:%M}" for nd in journey.next_departures)
     return (
-        f"{journey.journey_id:6} {modes:16} {routes or '-':7} "
+        f"{journey.journey_id:16} {modes:16} {routes or '-':7} "
         f"{journey.depart:%H:%M}  {journey.arrive:%H:%M}  {journey.scheduled_total_min:6.1f}  "
-        f"{walk_m(journey):6}  {journey.transfers:2}  "
-        f"{' '.join(f'{t:%H:%M}' for t in buses) or '-':5}  {nexts or '-'}"
+        f"{walk_m(journey):6}  {journey.transfers:2}  {board:5}  {nexts or '-'}"
     )
 
 
-def main() -> int:
-    depart_after = datetime.combine(next_weekday(date.today()), time(8, 15), tzinfo=IST)
-    print(f"Hinjewadi -> Swargate, depart after {depart_after.isoformat()} ({depart_after:%A})")
-    try:
-        journeys = run(request(depart_after))
-    except UpstreamDownError as exc:
-        print(f"error: {exc.message} (code {exc.code})")
-        return 1
+def mile(m: MileLeg | None) -> str:
+    """mode, distance_m, wait_p50_min, fare_inr, is_estimate of one first/last mile."""
+    if m is None:
+        return f"{'-':4} {'':>6} {'':>5} {'':>5} {'':3}"
+    return (
+        f"{m.mode:4} {m.distance_m:6} {m.wait_p50_min:5.1f} {m.cost_inr:5.0f} "
+        f"{'yes' if m.is_estimate else 'no':3}"
+    )
+
+
+def print_case(case: Case, journeys: list[Journey]) -> None:
     print(
-        f"{'id':6} {'modes':16} {'routes':7} {'dep':5}  {'arr':5}  {'min':>6}  {'walk_m':>6}  "
-        f"tr  {'board':5}  next departures"
+        f"{'id':16} {'modes':16} {'routes':7} {'dep':5}  {'arr':5}  {'min':>6}  {'walk_m':>6}  "
+        f"tr  {'board':5}  next"
     )
     for journey in journeys:
-        print(row(journey))
-    print(f"{len(journeys)} candidate(s)")
-    return 0 if journeys else 1
+        print(journey_row(journey))
+
+    head = f"{'mode':4} {'dist_m':>6} {'wait':>5} {'fare':>5} {'est':3}"
+    print(f"\n{'id':16} first: {head}   last: {head}   variants")
+    for journey in journeys:
+        print(
+            f"{journey.journey_id:16}        {mile(journey.first_mile)}         "
+            f"{mile(journey.last_mile)}   {','.join(journey.variants) or '-'}"
+        )
+    print(f"{len(journeys)} journey(s)")
+
+
+def run_case(case: Case, depart_after: datetime, otp: RoutingClient, models: ModelClient) -> bool:
+    limit = case.max_walk_m if case.max_walk_m is not None else DEFAULT_MAX_WALK_M
+    origin, dest = case.origin, case.destination
+    print(
+        f"\n=== {origin.name} ({origin.lat},{origin.lon}) -> {dest.name} ({dest.lat},{dest.lon})"
+        f"  max_walk_m {limit}{'' if case.max_walk_m is not None else ' (app default)'}"
+        f"  depart after {depart_after:%a %Y-%m-%d %H:%M}"
+    )
+    parsed = request(case, depart_after)
+    try:
+        candidates = route_planner.run(parsed, client=otp)
+        journeys = last_mile.run(candidates, parsed, otp=otp, models=models)
+    except AppError as exc:  # OTP down (service_unavailable) or outside_service_area
+        print(f"error: {exc.message} (code {exc.code})")
+        return False
+    print_case(case, journeys)
+    return bool(journeys)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    depart_after = datetime.combine(next_weekday(date.today()), time(8, 15), tzinfo=IST)
+    ok = True
+    with RoutingClient() as otp, ModelClient() as models:
+        for case in cases(args):
+            ok = run_case(case, depart_after, otp, models) and ok
+        stubbed = sorted({c.model for c in models.calls if c.used_stub})
+        warnings = sorted({w for c in models.calls for w in c.warnings})
+    print(f"\nmodels answered by stub: {', '.join(stubbed) or 'none'}; "
+          f"warnings: {', '.join(warnings) or 'none'}")  # fmt: skip
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
