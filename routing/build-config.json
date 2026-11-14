@@ -1,0 +1,13 @@
+{
+  "osm": [
+    {
+      "source": "pune.osm.pbf",
+      "osmTagMapping": "default",
+      "timeZone": "Asia/Kolkata"
+    }
+  ],
+  "osmDefaults": {
+    "timeZone": "Asia/Kolkata"
+  },
+  "osmCacheDataInMem": true
+}

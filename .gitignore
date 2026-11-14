@@ -14,3 +14,8 @@ routing/osm/
 routing/graphs/
 .coverage
 htmlcov/
+# OpenTripPlanner graph and build outputs (built from routing/*.pbf, never committed)
+routing/*.obj
+routing/graph*
+routing/report/
+routing/*.log

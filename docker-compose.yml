@@ -10,5 +10,30 @@ services:
   redis:
     image: redis:7
     ports: ["6379:6379"]
+  otp:
+    # OpenTripPlanner 2 (Backend Guide section 2, port 8080). ./routing is the graph folder; the
+    # image's entrypoint hard-codes /var/opentripplanner as OTP's base directory and appends any
+    # extra arguments, so the command below selects the mode:
+    #   build the graph once (writes routing/graph.obj):  docker compose run --rm --no-deps otp --build --save
+    #   serve the saved graph:                            docker compose up -d otp
+    # `latest` is a dev snapshot; a graph.obj only loads in the exact build that wrote it, so
+    # rebuild after any `docker compose pull`, or pin a release tag.
+    image: opentripplanner/opentripplanner:latest
+    environment:
+      JAVA_OPTS: -Xmx3G
+    command: ["--load"]
+    ports: ["8080:8080"]
+    volumes: ["./routing:/var/opentripplanner"]
+    deploy:
+      resources:
+        limits:
+          memory: 4g
+    healthcheck:
+      # the image has no curl; bash opens a TCP connection to the OTP port instead
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
 volumes:
   pgdata:

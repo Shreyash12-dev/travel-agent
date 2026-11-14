@@ -39,6 +39,17 @@ Then open http://127.0.0.1:8000/health, http://127.0.0.1:8000/v1/models/status o
 docs at http://127.0.0.1:8000/docs. Every response carries an `X-Request-ID` header, and every log
 line shows the same id in brackets.
 
+## Routing engine (OpenTripPlanner)
+
+`docker compose` also defines `otp` (port 8080), which reads `routing/`. The graph is built once from
+the OSM extract and then served; see `routing/README.md` for details.
+
+```powershell
+docker compose run --rm --no-deps otp --build --save   # build routing/graph.obj (once, ~3 GB RAM)
+docker compose up -d otp                               # serve it on http://localhost:8080
+python scripts/test_otp.py                             # Hinjewadi -> Swargate, walk and car
+```
+
 ## Everyday commands
 
 | Task | PowerShell | Make |

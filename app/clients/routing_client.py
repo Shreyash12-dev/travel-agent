@@ -1,0 +1,315 @@
+"""RoutingClient: the one door to OpenTripPlanner (Backend Guide sections 2, 9 Agent 3 and 11).
+
+plan(origin, destination, modes) sends one GraphQL ``planConnection`` query to OTP's GTFS GraphQL
+API (POST {OTP_URL}/otp/gtfs/v1) and returns a PlanResult: itineraries made of legs, already in
+the project's units (minutes, metres, ISO 8601 datetimes in +05:30). OTP 2.7+ removed the older
+``plan`` query, so this is the only query shape that works on the image in docker-compose.yml.
+
+Modes are OTP names. WALK and CAR are *street* modes answered by the direct street search; BUS,
+RAIL and SUBWAY are *transit* modes and need GTFS in the graph. One call uses either kind: pass
+["WALK"] or ["CAR"] for a street option, ["BUS"] / ["BUS", "SUBWAY"] for a transit option (OTP
+walks to and from the stops by itself).
+
+Failure policy (CLAUDE.md rule 4): OTP is the one dependency whose outage is fatal. A connection
+error, timeout, HTTP error, malformed body or GraphQL error raises UpstreamDownError, which the
+API turns into 503 service_unavailable. "No route found" is not an outage: OTP answers with
+routingErrors, so the result simply has no itineraries and carries the codes.
+
+Week 2, part 1: the graph holds OSM only, so WALK and CAR work and transit modes come back
+empty with NO_TRANSIT_CONNECTION. The Route planner agent (app/agents/route_planner/) will turn
+PlanResult into Journey objects with prefixed IDs; this module knows nothing about Journey.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from types import TracebackType
+from typing import Any
+
+import httpx
+
+from app.core.config import Settings, get_settings
+from app.core.errors import UpstreamDownError
+from app.schemas.common import IST, Coordinates
+
+log = logging.getLogger(__name__)
+
+GRAPHQL_PATH = "/otp/gtfs/v1"
+SERVER_INFO_PATH = "/otp/"  # REST root: version, serialization id, config versions
+
+STREET_MODES: frozenset[str] = frozenset({"WALK", "CAR"})  # OTP PlanDirectMode
+TRANSIT_MODES: frozenset[str] = frozenset({"BUS", "RAIL", "SUBWAY"})  # OTP TransitMode
+OTP_MODES: frozenset[str] = STREET_MODES | TRANSIT_MODES
+
+PLAN_QUERY = """
+query Plan(
+  $origin: PlanLabeledLocationInput!, $destination: PlanLabeledLocationInput!,
+  $modes: PlanModesInput, $dateTime: PlanDateTimeInput, $first: Int
+) {
+  planConnection(
+    origin: $origin, destination: $destination, modes: $modes, dateTime: $dateTime, first: $first
+  ) {
+    routingErrors { code description }
+    edges {
+      node {
+        start end duration walkDistance
+        legs {
+          mode duration distance
+          start { scheduledTime }
+          end { scheduledTime }
+          from { name lat lon }
+          to { name lat lon }
+          route { gtfsId shortName }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+# --------------------------------------------------------------------------- result objects
+
+
+@dataclass(frozen=True)
+class Leg:
+    mode: str  # OTP mode: WALK, CAR, BUS, RAIL ...
+    start_time: datetime  # +05:30
+    end_time: datetime
+    duration_min: float
+    distance_m: int
+    from_name: str
+    to_name: str
+    from_coords: Coordinates
+    to_coords: Coordinates
+    route_id: str | None = None  # OTP gtfsId "<feed>:<route>", transit legs only
+    route_name: str | None = None
+
+
+@dataclass(frozen=True)
+class Itinerary:
+    start_time: datetime
+    end_time: datetime
+    duration_min: float
+    walk_distance_m: int
+    legs: tuple[Leg, ...]
+
+    @property
+    def distance_m(self) -> int:
+        return sum(leg.distance_m for leg in self.legs)
+
+    @property
+    def modes(self) -> list[str]:
+        """Distinct modes in travel order, e.g. legs WALK, BUS, WALK give ['WALK', 'BUS']."""
+        seen: list[str] = []
+        for leg in self.legs:
+            if leg.mode not in seen:
+                seen.append(leg.mode)
+        return seen
+
+
+@dataclass
+class PlanResult:
+    modes: tuple[str, ...]
+    itineraries: list[Itinerary]
+    routing_errors: list[str]  # OTP codes, e.g. NO_TRANSIT_CONNECTION, OUTSIDE_BOUNDS
+    latency_ms: int
+
+    @property
+    def fastest(self) -> Itinerary | None:
+        return min(self.itineraries, key=lambda it: it.duration_min, default=None)
+
+
+# --------------------------------------------------------------------------- client
+
+
+class RoutingClient:
+    def __init__(
+        self,
+        *,
+        settings: Settings | None = None,
+        base_url: str | None = None,
+        timeout_ms: int | None = None,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        cfg = settings or get_settings()
+        self.base_url = (base_url or cfg.otp_url).rstrip("/")
+        self.timeout_ms = timeout_ms if timeout_ms is not None else cfg.otp_timeout_ms
+        self._http = httpx.Client(
+            base_url=self.base_url,
+            timeout=httpx.Timeout(self.timeout_ms / 1000.0),
+            transport=transport,
+        )
+
+    # ------------------------------------------------------------------ lifecycle
+    def close(self) -> None:
+        self._http.close()
+
+    def __enter__(self) -> RoutingClient:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    # ------------------------------------------------------------------ API
+    def server_version(self) -> str:
+        """OTP version string from GET /otp/; raises UpstreamDownError when OTP is not answering."""
+        try:
+            response = self._http.get(SERVER_INFO_PATH)
+            response.raise_for_status()
+            info = response.json()
+        except httpx.HTTPError as exc:
+            raise UpstreamDownError(f"OTP unreachable at {self.base_url}: {exc}") from exc
+        except ValueError as exc:
+            raise UpstreamDownError(f"OTP returned a non-JSON body: {exc}") from exc
+        version = (info.get("version") or {}).get("version", "?")
+        return f"{version} (ser.ver.id {info.get('otpSerializationVersionId', '?')})"
+
+    def plan(
+        self,
+        origin: Coordinates,
+        destination: Coordinates,
+        modes: Sequence[str] = ("WALK",),
+        *,
+        depart_at: datetime | None = None,
+        arrive_by: datetime | None = None,
+        num_itineraries: int = 3,
+    ) -> PlanResult:
+        """Plan origin -> destination with these OTP modes (all street, or all transit).
+
+        Give either depart_at or arrive_by (timezone-aware); neither means "leave now".
+        """
+        modes = tuple(dict.fromkeys(m.upper() for m in modes))
+        if depart_at is not None and arrive_by is not None:
+            raise ValueError("give depart_at or arrive_by, not both")
+
+        variables: dict[str, Any] = {
+            "origin": _location(origin),
+            "destination": _location(destination),
+            "modes": _modes_input(modes),
+            "first": num_itineraries,
+        }
+        if arrive_by is not None:
+            variables["dateTime"] = {"latestArrival": _iso_ist(arrive_by)}
+        elif depart_at is not None:
+            variables["dateTime"] = {"earliestDeparture": _iso_ist(depart_at)}
+
+        started = time.perf_counter()
+        data = self._graphql(PLAN_QUERY, variables)
+        latency_ms = int((time.perf_counter() - started) * 1000)
+
+        connection = data.get("planConnection") or {}
+        result = PlanResult(
+            modes=modes,
+            itineraries=[
+                _parse_itinerary(edge["node"])
+                for edge in connection.get("edges") or []
+                if edge.get("node")
+            ],
+            routing_errors=[str(e["code"]) for e in connection.get("routingErrors") or []],
+            latency_ms=latency_ms,
+        )
+        log.info(
+            "otp plan modes=%s itineraries=%d errors=%s latency_ms=%d",
+            "+".join(modes),
+            len(result.itineraries),
+            result.routing_errors,
+            latency_ms,
+        )
+        return result
+
+    # ------------------------------------------------------------------ internals
+    def _graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        """POST one GraphQL document; any failure is 'OTP down' (the single fatal case)."""
+        try:
+            response = self._http.post(GRAPHQL_PATH, json={"query": query, "variables": variables})
+            response.raise_for_status()
+            body = response.json()
+        except httpx.HTTPError as exc:
+            raise UpstreamDownError(f"OTP unreachable at {self.base_url}: {exc}") from exc
+        except ValueError as exc:
+            raise UpstreamDownError(f"OTP returned a non-JSON body: {exc}") from exc
+        if not isinstance(body, dict) or body.get("errors"):
+            detail = body.get("errors") if isinstance(body, dict) else body
+            raise UpstreamDownError(f"OTP GraphQL error: {detail}")
+        data = body.get("data")
+        if not isinstance(data, dict):
+            raise UpstreamDownError("OTP GraphQL response has no data")
+        return data
+
+
+# --------------------------------------------------------------------------- request building
+
+
+def _location(point: Coordinates) -> dict[str, Any]:
+    return {"location": {"coordinate": {"latitude": point.lat, "longitude": point.lon}}}
+
+
+def _modes_input(modes: tuple[str, ...]) -> dict[str, Any]:
+    """OTP PlanModesInput: street modes use the direct search, transit modes the transit search."""
+    unknown = sorted(set(modes) - OTP_MODES)
+    if not modes or unknown:
+        raise ValueError(f"modes must be non-empty and from {sorted(OTP_MODES)}, got {modes}")
+    street = [m for m in modes if m in STREET_MODES]
+    transit = [m for m in modes if m in TRANSIT_MODES]
+    if street and transit:
+        raise ValueError(f"mix of street and transit modes {modes}; make two calls")
+    if street:
+        return {"direct": street, "directOnly": True}
+    return {"transit": {"transit": [{"mode": m} for m in transit]}, "transitOnly": True}
+
+
+def _iso_ist(when: datetime) -> str:
+    if when.tzinfo is None:
+        raise ValueError("depart_at / arrive_by must be timezone-aware (rule 5)")
+    return when.astimezone(IST).isoformat(timespec="seconds")
+
+
+# --------------------------------------------------------------------------- parsing
+
+
+def _ist(value: str) -> datetime:
+    """OTP OffsetDateTime (ISO 8601 with offset) -> aware datetime in +05:30."""
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(IST)
+
+
+def _place(raw: dict[str, Any]) -> tuple[str, Coordinates]:
+    return str(raw.get("name") or ""), Coordinates(lat=float(raw["lat"]), lon=float(raw["lon"]))
+
+
+def _parse_leg(raw: dict[str, Any]) -> Leg:
+    from_name, from_coords = _place(raw["from"])
+    to_name, to_coords = _place(raw["to"])
+    route = raw.get("route") or {}
+    return Leg(
+        mode=str(raw["mode"]),
+        start_time=_ist(raw["start"]["scheduledTime"]),
+        end_time=_ist(raw["end"]["scheduledTime"]),
+        duration_min=round(float(raw["duration"]) / 60.0, 1),
+        distance_m=int(round(float(raw.get("distance") or 0.0))),
+        from_name=from_name,
+        to_name=to_name,
+        from_coords=from_coords,
+        to_coords=to_coords,
+        route_id=route.get("gtfsId"),
+        route_name=route.get("shortName"),
+    )
+
+
+def _parse_itinerary(raw: dict[str, Any]) -> Itinerary:
+    return Itinerary(
+        start_time=_ist(raw["start"]),
+        end_time=_ist(raw["end"]),
+        duration_min=round(float(raw["duration"]) / 60.0, 1),
+        walk_distance_m=int(round(float(raw.get("walkDistance") or 0.0))),
+        legs=tuple(_parse_leg(leg) for leg in raw.get("legs") or []),
+    )

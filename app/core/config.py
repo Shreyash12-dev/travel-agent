@@ -34,6 +34,7 @@ class Settings(BaseSettings):
 
     # Services
     otp_url: str = "http://localhost:8080"
+    otp_timeout_ms: int = 5000  # one OTP plan query; routing is slower than a model batch
     redis_url: str = "redis://localhost:6379/0"
     database_url: str = "postgresql+asyncpg://travel:travel@localhost:5432/travel"
 
