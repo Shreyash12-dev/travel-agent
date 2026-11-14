@@ -40,6 +40,7 @@ from app.schemas.response import (
     Recommendation,
     RemovedJourney,
     Ticket,
+    VoiceUploadResponse,
     WhatIfOption,
 )
 from app.schemas.scoring import Metrics, ScoredJourney
@@ -65,6 +66,7 @@ API_MODELS: dict[str, type[StrictModel]] = {
     "preferences": PreferencesOut,
     "preferences_update": PreferencesIn,
     "places_suggest": PlacesSuggestResponse,
+    "voice_upload": VoiceUploadResponse,
     "alerts": AlertsResponse,
     "error_response": ErrorResponse,
 }
@@ -110,6 +112,7 @@ __all__ = [
     "RemovedJourney",
     "ScoredJourney",
     "Ticket",
+    "VoiceUploadResponse",
     "UiOverrides",
     "UserDefaults",
     "Weights",

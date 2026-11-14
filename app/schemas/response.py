@@ -184,6 +184,16 @@ class PlacesSuggestResponse(StrictModel):
     suggestions: list[PlaceSuggestion] = Field(default_factory=list)
 
 
+class VoiceUploadResponse(StrictModel):
+    """POST /v1/voice/upload: where the recording can be fetched until it expires."""
+
+    audio_url: str = Field(description="signed URL; send it as audio_url in POST /v1/plan")
+    expires_at: IstDatetime = Field(description="the URL stops working and the file is deleted")
+    format: Literal["wav", "m4a"]
+    duration_s: float = Field(ge=0.0, le=30.0)
+    size_bytes: int = Field(ge=1)
+
+
 class Alert(StrictModel):
     """Monitoring agent (Agent 9) output row, GET /v1/alerts."""
 

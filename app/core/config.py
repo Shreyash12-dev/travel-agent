@@ -58,6 +58,16 @@ class Settings(BaseSettings):
     demo_otp: str = "123456"
     plan_rate_limit_per_min: int = 30
     voice_enabled: bool = False
+    voice_dir: str = "voice_uploads"  # local folder, not in Git; files are deleted after 24 h
+    voice_max_bytes: int = 5 * 1024 * 1024
+    voice_max_seconds: float = 30.0
+    voice_url_ttl_h: int = 24
+
+    # Places search: gazetteer first; the outside geocoder only when enabled (off by default)
+    geocoder_enabled: bool = False
+    geocoder_url: str = "https://nominatim.openstreetmap.org"
+    geocoder_timeout_ms: int = 1500
+    geocode_cache_ttl_s: int = 24 * 3600
 
     # Decision parameters
     default_slack_min: int = 15

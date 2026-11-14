@@ -29,6 +29,7 @@ from app.schemas import (
     PlanRequest,
     PreferencesIn,
     PreferencesOut,
+    VoiceUploadResponse,
 )
 from app.schemas.common import StrictModel
 
@@ -54,6 +55,7 @@ FIXTURES: dict[str, tuple[type[StrictModel], str]] = {
     "preferences": (PreferencesOut, "preferences"),
     "preferences_update": (PreferencesIn, "preferences_update"),
     "places_suggest": (PlacesSuggestResponse, "places_suggest"),
+    "voice_upload": (VoiceUploadResponse, "voice_upload"),
     "alerts": (AlertsResponse, "alerts"),
     "error_response": (ErrorResponse, "error_response"),
 }

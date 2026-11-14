@@ -8,7 +8,15 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import routes_admin, routes_auth, routes_feedback, routes_user
+from app.api import (
+    routes_admin,
+    routes_auth,
+    routes_feedback,
+    routes_places,
+    routes_user,
+    routes_voice,
+)
+from app.clients.geocoder_client import GeocoderClient
 from app.core.config import Settings, get_settings
 from app.core.errors import register_error_handlers
 from app.core.logging import RequestIdMiddleware, setup_logging
@@ -26,11 +34,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.engine = db.make_engine(cfg.database_url)
         app.state.sessionmaker = db.make_sessionmaker(app.state.engine)
         app.state.redis = cache.make_redis(cfg.redis_url)
+        # the outside geocoder exists only when switched on (GEOCODER_ENABLED, off by default)
+        app.state.geocoder = GeocoderClient(settings=cfg) if cfg.geocoder_enabled else None
         try:
             yield
         finally:
             await app.state.engine.dispose()
             await app.state.redis.aclose()
+            if app.state.geocoder is not None:
+                await app.state.geocoder.aclose()
 
     app = FastAPI(
         title=cfg.app_name,
@@ -58,6 +70,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(routes_feedback.router)
     app.include_router(routes_auth.router)
     app.include_router(routes_user.router)
+    app.include_router(routes_places.router)
+    app.include_router(routes_voice.router)
     return app
 
 

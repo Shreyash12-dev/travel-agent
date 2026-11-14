@@ -21,7 +21,7 @@ from app.schemas import API_MODELS, CONTRACT_MODELS  # noqa: E402
 ALL_MODELS = {**CONTRACT_MODELS, **API_MODELS}
 
 OUT_DIR = ROOT / "contracts" / "agents"
-CONTRACT_VERSION = "1.2.0"  # 1.1.0 Journey.next_departures; 1.2.0 Accessibility.is_known
+CONTRACT_VERSION = "1.3.0"  # 1.1.0 next_departures; 1.2.0 is_known; 1.3.0 voice_upload
 
 
 def build_schema(name: str) -> dict[str, Any]:
