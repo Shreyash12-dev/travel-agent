@@ -245,7 +245,7 @@ class Headway(Base):
     route_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     stop_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     hour: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
-    day_type: Mapped[str] = mapped_column(String(8), primary_key=True)  # weekday | sat | sun
+    day_type: Mapped[str] = mapped_column(String(8), primary_key=True)  # weekday|saturday|sunday
     median_gap_min: Mapped[Decimal] = mapped_column(Numeric(6, 1), nullable=False)
 
     __table_args__ = (CheckConstraint("hour between 0 and 23", name="ck_headways_hour"),)
