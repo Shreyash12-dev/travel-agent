@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 import pytest
 
-from app.agents.scoring import run
+from app.agents.scoring import run, score_transit
 from app.agents.scoring.inputs import MODELS, DayInfo, ScoringContext, build_batches
 from app.clients.model_client import ModelClient
 from app.core.config import Settings
@@ -242,3 +242,53 @@ async def test_no_journeys_no_calls() -> None:
     models = stub_models()
     assert await run([], parsed_request("07:55"), models=models) == []
     assert all(len(c.items) == 0 for c in models.calls)
+
+
+# --------------------------------------------------------------------------- two phases
+
+BUS_AUTO_SAME_BUS = journey(
+    "j_bus-auto_last",
+    leg("l1", "walk", "08:00", "08:10", 800, ORIGIN, stop("PUN:A")),
+    leg("l2", "bus", "08:12", "08:42", 15000, stop("PUN:A"), stop("PUN:B", 18.52), "PUN:125",
+        stop_sequence=3, stops_total=12),
+    leg("l3", "auto", "08:48", "08:54", 1100, stop("PUN:B", 18.52), DEST),
+    last_mile={"mode": "auto", "distance_m": 1100, "duration_min": 6, "cost_inr": 35,
+               "wait_p50_min": 6, "availability_prob": 0.8, "is_estimate": True},
+)  # fmt: skip
+
+
+async def test_score_transit_calls_only_crowd_and_delay() -> None:
+    models = stub_models()
+    transit = await score_transit([bus_journey(), METRO, CAB], parsed_request("07:55"),
+                                  models=models)  # fmt: skip
+    assert sorted(c.model for c in models.calls) == ["crowd", "delay"]
+    assert len(transit.answers["crowd"]) == 1 and len(transit.answers["delay"]) == 2
+    assert set(transit.warnings) == {"crowd_is_estimate", "delay_is_estimate"}
+
+
+async def test_run_reuses_transit_answers_and_asks_only_for_new_items() -> None:
+    # the auto variant rides the same bus: same crowd item; its later arrival changes the
+    # journey slack, so its delay item is new
+    request = parsed_request("07:55", arrive_by="09:30")
+    fake = FakeMl()
+    models = remote_models(fake)
+    transit = await score_transit([bus_journey()], request, models=models)
+    fake.posts.clear()
+
+    warnings: list[str] = []
+    reused = await run([bus_journey(), BUS_AUTO_SAME_BUS], request, models=models,
+                       transit=transit, warnings=warnings)  # fmt: skip
+    posted = dict(fake.posts)
+    assert "crowd" not in posted  # every crowd item was answered in phase 1
+    assert posted["delay"] == 1  # only the variant's delay item
+    plain = await run([bus_journey(), BUS_AUTO_SAME_BUS], request, models=stub_models())
+    assert [s.model_dump() for s in reused] == [s.model_dump() for s in plain]
+
+
+async def test_transit_warnings_reach_the_final_list() -> None:
+    models = stub_models()
+    transit = await score_transit([bus_journey()], parsed_request("07:55"), models=models)
+    warnings: list[str] = []
+    await run([bus_journey()], parsed_request("07:55"), models=models, transit=transit,
+              warnings=warnings)  # fmt: skip
+    assert "crowd_is_estimate" in warnings and "delay_is_estimate" in warnings

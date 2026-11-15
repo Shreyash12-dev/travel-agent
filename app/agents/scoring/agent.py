@@ -11,6 +11,17 @@
 4. Combine the answers per journey (aggregate.py, the 10.3 rules) into Metrics, and record the
    model_version of every model that contributed.
 
+Two phases for the orchestrator (Backend Guide section 8, steps 4 and 5):
+
+    transit = await score_transit(candidates, parsed_request, ...)   # in parallel with Last-mile
+    await run(door_to_door_journeys, parsed_request, transit=transit, ...)
+
+score_transit sends only the crowd and delay batches for the planner's candidates (the bus,
+metro and train legs, which the Last-mile agent never changes). run() then reuses every answer
+whose input is identical (same item key) and calls those two models only for the items that are
+new, e.g. a delay item whose journey slack changed because an auto replaced the last walk. The
+database context is loaded once, by score_transit, and reused.
+
 Never drops a journey (CLAUDE.md rule 4). Whenever a stub, a rule table or a missing input stands
 in for a real answer, its warning code is appended to `warnings` (the orchestrator passes the
 response's list): crowd_is_estimate, delay_is_estimate, safety_is_estimate, fare_is_estimate,
@@ -29,7 +40,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.scoring import aggregate as agg
 from app.agents.scoring.context import load_context
-from app.agents.scoring.inputs import MODELS, BatchPlan, ScoringContext, build_batches
+from app.agents.scoring.inputs import (
+    MODELS,
+    BatchPlan,
+    Item,
+    ScoringContext,
+    build_batches,
+    item_key,
+)
 from app.clients.model_client import STUB_WARNING, ModelClient
 from app.clients.weather_client import WeatherClient
 from app.core.config import Settings, get_settings
@@ -40,6 +58,8 @@ from app.schemas.scoring import Metrics, ScoredJourney
 
 log = logging.getLogger(__name__)
 
+TRANSIT_MODELS = ("crowd", "delay")  # need only the transit legs: run before Last-mile finishes
+
 
 @dataclass(frozen=True)
 class BatchAnswer:
@@ -47,16 +67,39 @@ class BatchAnswer:
     warning: str | None
 
 
-async def _call(models: ModelClient, model: str, items: list[dict[str, Any]]) -> BatchAnswer:
-    """One batch; ModelClient already falls back to the stub, this only guards the stub too."""
-    if not items:
-        return BatchAnswer([], None)
-    try:
-        result = await asyncio.to_thread(models.predict, model, items)
-    except Exception as exc:  # noqa: BLE001 - a broken model must not break scoring
-        log.error("scoring: %s batch failed completely: %s", model, exc)
-        return BatchAnswer(None, STUB_WARNING[model])
-    return BatchAnswer(result.items, result.warning if result.used_stub else None)
+@dataclass
+class TransitAnswers:
+    """score_transit output: crowd and delay answers by item key, for run(transit=...)."""
+
+    answers: dict[str, dict[str, Item]]  # model -> item_key -> model output
+    warnings: list[str]
+    context: ScoringContext
+
+
+async def _call(
+    models: ModelClient,
+    model: str,
+    items: list[dict[str, Any]],
+    known: dict[str, Item] | None = None,
+) -> BatchAnswer:
+    """One batch; ModelClient already falls back to the stub, this only guards the stub too.
+
+    Items whose key is in `known` are answered from it; only the rest is sent to the model.
+    """
+    keys = [item_key(item) for item in items]
+    known = known or {}
+    todo = [item for item, key in zip(items, keys, strict=True) if key not in known]
+    fresh: list[dict[str, Any]] = []
+    warning: str | None = None
+    if todo:
+        try:
+            result = await asyncio.to_thread(models.predict, model, todo)
+        except Exception as exc:  # noqa: BLE001 - a broken model must not break scoring
+            log.error("scoring: %s batch failed completely: %s", model, exc)
+            return BatchAnswer(None, STUB_WARNING[model])
+        fresh, warning = result.items, result.warning if result.used_stub else None
+    answers = iter(fresh)
+    return BatchAnswer([known[k] if k in known else next(answers) for k in keys], warning)
 
 
 def _num(out: dict[str, Any] | None, key: str) -> float | None:
@@ -164,26 +207,40 @@ async def run(
     weather: WeatherClient | None = None,
     settings: Settings | None = None,
     warnings: list[str] | None = None,
+    transit: TransitAnswers | None = None,
 ) -> list[ScoredJourney]:
-    """One ScoredJourney per journey, same order; warning codes go into `warnings`."""
+    """One ScoredJourney per journey, same order; warning codes go into `warnings`.
+
+    With `transit` (from score_transit) its crowd and delay answers and database context are
+    reused; `session` is then not used.
+    """
     cfg = settings or get_settings()
     journeys = list(journeys)
     weather = weather or WeatherClient(settings=cfg)
-    ctx = await load_context(session, journeys) if session is not None else ScoringContext()
+    if transit is not None:
+        ctx = transit.context
+    elif session is not None:
+        ctx = await load_context(session, journeys)
+    else:
+        ctx = ScoringContext()
     plan = build_batches(
         journeys, parsed_request.constraints.arrive_by, cfg.default_slack_min, ctx, weather.at
     )
+    known = transit.answers if transit is not None else {}
 
     own_models = models is None
     client = models or ModelClient(settings=cfg)
     try:
-        results = await asyncio.gather(*(_call(client, m, plan.batches[m].items) for m in MODELS))
+        results = await asyncio.gather(
+            *(_call(client, m, plan.batches[m].items, known.get(m)) for m in MODELS)
+        )
     finally:
         if own_models:
             client.close()
     answers = dict(zip(MODELS, results, strict=True))
 
-    codes = [a.warning for a in answers.values() if a.warning]
+    codes = list(transit.warnings) if transit is not None else []
+    codes += [a.warning for a in answers.values() if a.warning]
     if plan.batches["eta"].items:
         codes.append("traffic_unavailable")  # api_eta_min is null until traffic_client exists
     scored: list[ScoredJourney] = []
@@ -204,3 +261,53 @@ async def run(
         sorted(set(codes)),
     )
     return scored
+
+
+async def score_transit(
+    journeys: Sequence[Journey],
+    parsed_request: ParsedRequest,
+    *,
+    session: AsyncSession | None = None,
+    models: ModelClient | None = None,
+    weather: WeatherClient | None = None,
+    settings: Settings | None = None,
+) -> TransitAnswers:
+    """Phase 1: the crowd and delay batches for the planner's candidates (before Last-mile).
+
+    Loads the database context once (kept for run). A model that fails completely is simply left
+    out: run() then asks for those items itself.
+    """
+    cfg = settings or get_settings()
+    journeys = list(journeys)
+    weather = weather or WeatherClient(settings=cfg)
+    ctx = await load_context(session, journeys) if session is not None else ScoringContext()
+    plan = build_batches(
+        journeys, parsed_request.constraints.arrive_by, cfg.default_slack_min, ctx, weather.at
+    )
+    own_models = models is None
+    client = models or ModelClient(settings=cfg)
+    try:
+        results = await asyncio.gather(
+            *(_call(client, m, plan.batches[m].items) for m in TRANSIT_MODELS)
+        )
+    finally:
+        if own_models:
+            client.close()
+
+    answers: dict[str, dict[str, Item]] = {}
+    warnings: list[str] = []
+    for model, result in zip(TRANSIT_MODELS, results, strict=True):
+        if result.items is None:
+            continue  # nothing usable: run() retries these items
+        items = plan.batches[model].items
+        answers[model] = {
+            item_key(item): out for item, out in zip(items, result.items, strict=True)
+        }
+        if result.warning:
+            warnings.append(result.warning)
+    log.info(
+        "scoring transit journeys=%d batches=%s",
+        len(journeys),
+        {m: len(plan.batches[m].items) for m in TRANSIT_MODELS},
+    )
+    return TransitAnswers(answers=answers, warnings=warnings, context=ctx)

@@ -40,6 +40,11 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "closest": "Closest option: {label}. {cost}, about {minutes} min, "
         "{walk_m} m of walking in total.",
         "none_found": "No routes found for this trip.",
+        "clarify.chat_not_ready": "I cannot read typed or spoken trips yet. Please use the "
+        "trip form to choose where you start and where you are going.",
+        "error.routing_unavailable": "The route planner is not responding. Please retry in "
+        "a moment.",
+        "clarify.check_form": "Please check the start and destination in the trip form.",
         "join": "; ",
     },
     "hi": {
@@ -63,6 +68,11 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "closest_why": "सबसे नज़दीकी विकल्प: {label}: {why}।",
         "closest": "सबसे नज़दीकी विकल्प: {label}। {cost}, लगभग {minutes} मिनट, कुल {walk_m} मीटर पैदल।",
         "none_found": "इस यात्रा के लिए कोई रास्ता नहीं मिला।",
+        "clarify.chat_not_ready": (
+            "मैं अभी लिखे या बोले गए अनुरोध नहीं समझ सकता। कृपया यात्रा फ़ॉर्म में शुरुआत और मंज़िल चुनें।"
+        ),
+        "error.routing_unavailable": "रूट प्लानर जवाब नहीं दे रहा है। कृपया थोड़ी देर में फिर कोशिश करें।",
+        "clarify.check_form": "कृपया यात्रा फ़ॉर्म में शुरुआत और मंज़िल जाँच लें।",
         "join": "; ",
     },
     "mr": {
@@ -87,6 +97,12 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "closest": "सर्वात जवळचा पर्याय: {label}. {cost}, सुमारे {minutes} मिनिटे, "
         "एकूण {walk_m} मीटर चालणे.",
         "none_found": "या प्रवासासाठी कोणताही मार्ग सापडला नाही.",
+        "clarify.chat_not_ready": (
+            "मला अजून लिहिलेल्या किंवा बोललेल्या विनंत्या समजत नाहीत. कृपया प्रवास फॉर्ममध्ये सुरुवात आणि "
+            "ठिकाण निवडा."
+        ),
+        "error.routing_unavailable": "मार्ग नियोजक प्रतिसाद देत नाही. कृपया थोड्या वेळाने पुन्हा प्रयत्न करा.",
+        "clarify.check_form": "कृपया प्रवास फॉर्ममधील सुरुवात आणि ठिकाण तपासा.",
         "join": "; ",
     },
 }

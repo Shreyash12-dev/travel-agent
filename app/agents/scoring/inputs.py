@@ -58,6 +58,12 @@ class ScoringContext:
         return self.days.get((city, when.astimezone(IST).date()), DayInfo())
 
 
+def item_key(item: Item) -> str:
+    """Identity of a model input: equal keys get the same answer (shared in a batch, reused by
+    score_transit -> run)."""
+    return json.dumps(item, sort_keys=True, default=str)
+
+
 class Batch:
     """Items for one model; adding an identical item returns the existing position."""
 
@@ -66,7 +72,7 @@ class Batch:
         self._index: dict[str, int] = {}
 
     def add(self, item: Item) -> int:
-        key = json.dumps(item, sort_keys=True, default=str)
+        key = item_key(item)
         if key not in self._index:
             self._index[key] = len(self.items)
             self.items.append(item)

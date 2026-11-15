@@ -11,6 +11,7 @@ Whenever the stub answered, the result carries the matching warning code for the
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import time
@@ -125,6 +126,15 @@ class ModelClient:
     # ------------------------------------------------------------------ API
     def use_stub(self, model: str) -> bool:
         return self._use_stub[model]
+
+    def stubs_only(self) -> ModelClient:
+        """A view of this client that answers every model with its stub (orchestrator fallback).
+
+        Shares the HTTP pool and the `calls` log; close only the original client.
+        """
+        view = copy.copy(self)
+        view._use_stub = dict.fromkeys(self._use_stub, True)
+        return view
 
     def predict(self, model: str, items: Items) -> ModelResult:
         if model not in MODEL_NAMES:

@@ -75,6 +75,16 @@ class Settings(BaseSettings):
     crowd_weight_threshold: float = 0.15
     max_extra_wait_min: int = 10
     walk_speed_m_per_min: int = 80
+    min_p_on_time: float = 0.7  # applied only when the request has arrive_by (Agent 2 step 6)
+
+    # Orchestrator latency budget (Backend Guide section 12): each node's timeout, in ms
+    budget_conversation_ms: int = 600
+    budget_route_planner_ms: int = 400
+    budget_last_mile_scoring_ms: int = 500  # the parallel fork plus finishing the scores
+    budget_next_bus_ms: int = 200
+    budget_decision_ms: int = 300
+    budget_display_ms: int = 100  # stop and route names from Postgres (O3)
+    deadline_ms: int = 1800  # after this, optional work is skipped (section 8)
 
     @property
     def cors_origins_list(self) -> list[str]:

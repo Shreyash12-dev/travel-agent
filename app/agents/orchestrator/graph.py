@@ -1,0 +1,121 @@
+"""Agent 1, Orchestrator: the LangGraph state graph for one /v1/plan request (Backend Guide 8).
+
+    START -> input_type form:        parse_form (ParsedRequest built in code)
+             input_type text, voice: conversation (placeholder: asks to use the form)
+      -> needs_clarification? ------------------------------------------> END (status clarify)
+      -> route_planner
+      -> no candidate journey at all? ----------------------------------> END (status error)
+      -> last_mile | transit_scoring     (in parallel; finish_scoring waits for both)
+      -> finish_scoring -> next_bus_what_if -> decision -> display -> END
+
+    response = await run(plan_request, deps=...)          # FinalResponse
+
+Every node is wrapped by timing.guarded (own timeout, fallback, warning code, timings[name]);
+next_bus_what_if and display are optional and skipped after the 1.8 s global deadline. The graph
+is compiled once, without a checkpointer (the state lives for one request); clients, database and
+the user's defaults reach the nodes as config["configurable"]["deps"].
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from contextlib import AbstractContextManager, nullcontext
+from functools import cache
+from typing import Any
+
+# The package __init__ imports _compat (the ormsgpack shim) before this module loads langgraph.
+from langgraph.graph import END, START, StateGraph
+
+from app.agents.orchestrator.deps import Deps, open_deps
+from app.agents.orchestrator.nodes import NODES
+from app.agents.orchestrator.response import build_response
+from app.agents.orchestrator.state import OrchestratorState, initial_state
+from app.agents.orchestrator.timing import ms_since
+from app.core.logging import bind_request_id, request_id_var
+from app.schemas.request import PlanRequest
+from app.schemas.response import ErrorBody, FinalResponse
+
+log = logging.getLogger(__name__)
+
+FORK = ["last_mile", "transit_scoring"]
+
+
+def _after_start(state: OrchestratorState) -> str:
+    return "parse_form" if state["request"].input_type == "form" else "conversation"
+
+
+def _after_parse(state: OrchestratorState) -> str:
+    parsed = state["parsed"]
+    if parsed is None or parsed.needs_clarification:
+        return END
+    return "route_planner"
+
+
+def _after_route_planner(state: OrchestratorState) -> list[str] | str:
+    if state["error"] is not None or not state["candidates"]:
+        return END
+    return FORK
+
+
+def build_graph() -> Any:
+    graph = StateGraph(OrchestratorState)
+    for name, node in NODES.items():
+        graph.add_node(name, node)  # type: ignore[call-overload]
+
+    graph.add_conditional_edges(START, _after_start, ["parse_form", "conversation"])
+    for parser in ("parse_form", "conversation"):
+        graph.add_conditional_edges(parser, _after_parse, ["route_planner", END])
+    graph.add_conditional_edges("route_planner", _after_route_planner, [*FORK, END])
+    graph.add_edge(FORK, "finish_scoring")  # waits for both branches
+    graph.add_edge("finish_scoring", "next_bus_what_if")
+    graph.add_edge("next_bus_what_if", "decision")
+    graph.add_edge("decision", "display")
+    graph.add_edge("display", END)
+    return graph.compile()
+
+
+@cache
+def compiled_graph() -> Any:
+    return build_graph()
+
+
+async def run(
+    request: PlanRequest, *, deps: Deps | None = None, timings: dict[str, int] | None = None
+) -> FinalResponse:
+    """Run the graph for one request. Never raises: a crash becomes status error.
+
+    `timings`, when given, receives the milliseconds of every node that ran (not part of the
+    response contract; for logs and scripts).
+    """
+    started = time.perf_counter()
+    token = bind_request_id(request.request_id)
+    try:
+        holder: AbstractContextManager[Deps] = open_deps() if deps is None else nullcontext(deps)
+        with holder as d:
+            state0 = initial_state(request, started + d.budgets.deadline_s)
+            final: OrchestratorState = await compiled_graph().ainvoke(
+                state0, config={"configurable": {"deps": d}}
+            )
+        response = build_response(final, ms_since(started))
+        if timings is not None:
+            timings.update(final["timings"])
+        log.info(
+            "orchestrator status=%s latency_ms=%d timings=%s warnings=%s",
+            response.status,
+            response.latency_ms,
+            final["timings"],
+            final["warnings"],
+        )
+        return response
+    except Exception:  # noqa: BLE001 - the API always answers in the response format
+        log.exception("orchestrator crashed")
+        return FinalResponse(
+            request_id=request.request_id,
+            language=request.language_hint or "en",
+            status="error",
+            error=ErrorBody(code="internal_error", message="Something went wrong. Please retry."),
+            latency_ms=ms_since(started),
+        )
+    finally:
+        request_id_var.reset(token)
