@@ -7,6 +7,17 @@ predict(model, items):
   3. any failure (connection, timeout, HTTP error, bad JSON, schema violation, wrong length)
      -> log it, run the stub, continue. A model never kills a request (golden rule 4).
 Whenever the stub answered, the result carries the matching warning code for the response.
+
+MODEL_TIMEOUT_MS is a hard limit on the WHOLE call (DNS, connect, send, read, parse, validate),
+not per connection phase: the HTTP round trip runs in a worker thread and predict() waits for it
+at most that long, then falls back to the stub. A call that overran keeps running in its thread
+until httpx's own (equal) phase timeouts fire; its answer is dropped. Without this, a refused
+connection to "localhost" took over 600 ms on Windows (IPv6 then IPv4), so the default
+MODEL_BASE_URL is 127.0.0.1. On this Windows PC a connect to a closed loopback port is not even
+refused: Python's socket waits until its timeout, so every call to an absent ML server would cost
+the full limit. After such a connection failure the server is therefore left alone for
+UNREACHABLE_HOLD_S (the stub answers at once, error "ml server unreachable, held until ...");
+the next call after that tries the server again.
 """
 
 from __future__ import annotations
@@ -15,6 +26,7 @@ import copy
 import json
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -46,8 +58,16 @@ STUB_WARNING: dict[str, str | None] = {
 }
 
 
+UNREACHABLE_HOLD_S = 30.0  # after a connection failure: stubs only, no connection attempts
+_CONNECTION_FAILURES = (httpx.ConnectError, httpx.ConnectTimeout, TimeoutError)
+
+
 class ContractError(ValueError):
     """The remote response does not match contracts/models."""
+
+
+class ServerUnreachable(ConnectionError):
+    """The ML server failed to connect recently; held for UNREACHABLE_HOLD_S (no attempt made)."""
 
 
 @cache
@@ -106,10 +126,17 @@ class ModelClient:
             timeout=httpx.Timeout(self.timeout_ms / 1000.0),
             transport=transport,
         )
+        # One thread per in-flight remote call (the scoring agent sends 5 batches at once);
+        # views made by copy.copy share it, so only the original client closes it.
+        self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="model")
+        # perf_counter() until which the server is left alone (shared by the views: one list, so
+        # a view's failure holds the server for every request)
+        self._held_until: list[float] = [0.0]
         self.calls: list[ModelResult] = []  # feeds model_call_log once the DB layer exists
 
     # ------------------------------------------------------------------ lifecycle
     def close(self) -> None:
+        self._pool.shutdown(wait=False, cancel_futures=True)
         self._http.close()
 
     def __enter__(self) -> ModelClient:
@@ -160,7 +187,7 @@ class ModelClient:
             out, used_stub = STUBS[model](items), True
         else:
             try:
-                out, used_stub = self._call_remote(model, items), False
+                out, used_stub = self._call_remote_within_deadline(model, items), False
             except Exception as exc:  # noqa: BLE001 - any failure falls back, by design
                 error = f"{type(exc).__name__}: {exc}"
                 log.warning("model %s failed, using stub: %s", model, error)
@@ -180,6 +207,35 @@ class ModelClient:
         )
 
     # ------------------------------------------------------------------ internals
+    def _call_remote_within_deadline(self, model: str, items: Items) -> Items:
+        """The whole remote call, or TimeoutError once MODEL_TIMEOUT_MS has passed.
+
+        ServerUnreachable (no attempt at all) while a recent connection failure holds the server.
+        """
+        now = time.perf_counter()
+        if now < self._held_until[0]:
+            left = self._held_until[0] - now
+            raise ServerUnreachable(f"ml server unreachable, held for another {left:.0f} s")
+        future = self._pool.submit(self._call_remote, model, items)
+        try:
+            return future.result(timeout=self.timeout_ms / 1000.0)
+        except TimeoutError as exc:
+            future.cancel()  # a call still queued never starts; a running one is left to finish
+            self._hold("no answer within the time limit")
+            raise TimeoutError(f"no answer within {self.timeout_ms} ms") from exc
+        except _CONNECTION_FAILURES as exc:
+            self._hold(f"{type(exc).__name__}: {exc}")
+            raise
+
+    def _hold(self, why: str) -> None:
+        self._held_until[0] = time.perf_counter() + UNREACHABLE_HOLD_S
+        log.warning(
+            "ml server %s: %s; answering from the stubs for the next %.0f s",
+            self.base_url,
+            why,
+            UNREACHABLE_HOLD_S,
+        )
+
     def _call_remote(self, model: str, items: Items) -> Items:
         response = self._http.post(f"/predict/{model}", json={"items": items})
         response.raise_for_status()

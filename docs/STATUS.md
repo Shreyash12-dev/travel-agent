@@ -5,6 +5,7 @@ Audit of the code against **Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md
 
 - Date: 2026-11-15, commit `60bd57d` on `main`. Weeks 1–3 of the guide's plan (section 16) are behind us; week 4 is next.
 - Method: the code itself was read (not its comments), and every route, table, key and test was listed from the running code. Tests: 543 passing (`python -m pytest`, with OTP, Postgres and Redis up). No code was changed for this audit.
+- Update, later on 2026-11-15: B1, B2, B3, R1, R2, R3, R4, R6 and C5 were fixed (marked **Fixed 2026-11-15** below; 571 tests passing, ruff and mypy clean). The rest of the tables describe the audited state.
 
 **Legend**
 
@@ -53,7 +54,7 @@ Audit of the code against **Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md
 | routing/, models_cache/, frontend/ | Done | Data files git-ignored |
 | tests/ unit, contract, integration, e2e, fixtures | Done | See section 15 |
 | scripts/ load_gtfs.py, build_headways.py | Done | Plus load_gazetteer, make_demo_gtfs, export_schemas, try_* |
-| scripts/ seed_db.py, run_demo.py | Missing | `make seed` and `make demo` call them and fail |
+| scripts/ seed_db.py, run_demo.py | Done (2026-11-15) | seed: demo user, gazetteer, demo GTFS and headways when empty; demo: logs in and posts the Rs 100 / college-by-9 request (B2 fixed) |
 | scripts/ load_fares.py | Missing | |
 | scripts/ export_feedback.py | Later (wk 6+) | |
 | docs/ | Done | |
@@ -65,15 +66,15 @@ Audit of the code against **Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md
 |---|---|---|---|
 | MODEL_BASE_URL | yes | yes | Done |
 | USE_STUB_CROWD / DELAY / ETA / SAFETY / LASTMILE / FARE / RANK | yes (FARE=false, rest true) | yes | Done |
-| MODEL_TIMEOUT_MS (300) | yes | yes | Done (but see bug B1) |
+| MODEL_TIMEOUT_MS (300) | yes | yes | Done (hard limit on the whole call since 2026-11-15, B1) |
 | OTP_URL, REDIS_URL, DATABASE_URL | yes | yes | Done (`postgresql+asyncpg://`) |
 | LLM_API_KEY, TRAFFIC_API_KEY, WEATHER_API_KEY | yes (empty) | yes | Done (nothing reads them yet) |
 | ASR_URL, TTS_URL, TRANSLATE_URL | yes | yes | Done (nothing reads them yet) |
-| JWT_SECRET, DEMO_MODE, DEMO_OTP | yes | yes | Done (see risk R6) |
+| JWT_SECRET, DEMO_MODE, DEMO_OTP | yes | yes | Done (start-up guard since 2026-11-15, R6) |
 | DEFAULT_SLACK_MIN (15), CALIBRATED_P_ON_TIME (false) | yes | yes | Done |
 | CROWD_WEIGHT_THRESHOLD (0.15), MAX_EXTRA_WAIT_MIN (10), WALK_SPEED_M_PER_MIN (80) | yes | yes | Done |
 
-All 26 guide keys are in both places with the same defaults. The 26 extra keys (CORS, token lifetimes, voice, geocoder, MIN_P_ON_TIME, orchestrator budgets…) are in both files too. `.env` has no key missing from `.env.example`.
+All 26 guide keys are in both places with the same defaults (MODEL_BASE_URL now defaults to `http://127.0.0.1:9000`, not `localhost`). The 28 extra keys (CORS, token lifetimes, voice, geocoder, MIN_P_ON_TIME, orchestrator budgets, APP_ENV, BUDGET_ROUTE_PLANNER_RETRY_MS…) are in both files too. `.env` has no key missing from `.env.example`.
 
 ## Section 5 – Database, Redis, retention
 
@@ -96,9 +97,9 @@ All 26 guide keys are in both places with the same defaults. The 26 extra keys (
 | headways | all | build_headways.py | Done |
 | gazetteer | all + trigram indexes | seed CSV | Done |
 | auto_stands | all | **none** | Partial (no loader; lastmile input always null) |
-| fare_rules | all (+ id) | **none** | Partial (no loader; the fare stub uses hard-coded tariffs; see C5) |
+| fare_rules | all (+ id, included_km, max_fare since migration 0002) | **none** | Partial (no loader; the fare stub uses hard-coded tariffs; C5 fixed) |
 | holidays_events | all (+ id) | **none** | Partial (no loader; is_holiday is always false) |
-| osm_walkways (used by last_mile/accessibility.py) | not in the guide, **not in the migration** | none | Missing (accessibility is always "unknown") |
+| osm_walkways (used by last_mile/accessibility.py) | not in the guide; migration 0003 (2026-11-15) | none | Partial (table exists and is queried; no OSM loader yet, so every walk is still "unknown"; B3 fixed) |
 
 ### Redis keys
 
@@ -135,7 +136,7 @@ All 26 guide keys are in both places with the same defaults. The 26 extra keys (
 | POST /v1/voice/upload (+ GET /v1/voice/files/{f}, signed) | Done | Bearer / signature | |
 | **POST /v1/plan** | Done | Bearer + rate limit | Steps 1–5 all present; see the next table |
 | POST /v1/book, GET /v1/bookings, GET /v1/bookings/{id} | Later (wk 5) | | Request/response schemas and fixtures exist |
-| **POST /v1/feedback** | Done | **none** | See risk R4 |
+| **POST /v1/feedback** | Done | Bearer + 20 calls/hour/user | Since 2026-11-15 (R4 fixed); rows still carry no user id |
 | GET /v1/alerts | Later (wk 5) | | Schema and fixture exist |
 | POST /internal/live-events | Later (wk 6+) | | |
 
@@ -154,7 +155,7 @@ All 26 guide keys are in both places with the same defaults. The 26 extra keys (
 |---|---|---|
 | Error format `{error: {code, message}, request_id}` | Done | Handlers for AppError, validation (422), HTTP, unexpected errors |
 | Bearer auth (JWT access 15 min, refresh 30 d, refresh whitelist) | Done | |
-| Rate limit: 30 plan calls/min/user | Done | Only on /v1/plan, as specified |
+| Rate limit: 30 plan calls/min/user | Done | /v1/plan as specified; plus 20 feedback calls/hour/user (key `feedback:{user}:{hour}`) |
 
 ## Section 7 – Shared objects and validators
 
@@ -222,7 +223,7 @@ All 26 guide keys are in both places with the same defaults. The 26 extra keys (
 | Step | Status | Note |
 |---|---|---|
 | 1. First/last walk from OSM walking routes | Done | OTP WALK, with a straight-line × detour fallback |
-| 2. Accessibility from PostGIS | Partial | Code done; osm_walkways table not in the migration and no data, so always "unknown" (step_free false) |
+| 2. Accessibility from PostGIS | Partial | Code and table (migration 0003) done; no OSM data loaded yet, so always "unknown" (step_free false) |
 | 3. Auto variant over max_walk_m, kept separately | Done | |
 | 4. One lastmile batch, one fare batch | Done | Inputs nearest_auto_stand_m, weather and is_holiday are always null/false |
 | 5. first_mile, last_mile, variants as in Document 2 | Done | |
@@ -322,11 +323,11 @@ All 26 guide keys are in both places with the same defaults. The 26 extra keys (
 | Run last-mile and transit scoring in parallel | Done |
 | Cache crowd/safety per segment and hour in Redis | Later (wk 6+) |
 | Return ranked list first, stream explanation | Later |
-| Keep OTP warm | Missing (R3) |
+| Keep OTP warm | Done (2026-11-15): one transit query at start-up; the route planner retries once with up to 1 s after a 400 ms timeout, inside the 1.8 s deadline (R3) |
 
 | Fallback row | Status | Note |
 |---|---|---|
-| ML endpoint down/slow → stub + warning | Done | Slower than 300 ms (B1) |
+| ML endpoint down/slow → stub + warning | Done | Hard 300 ms limit on the whole call; after a connection failure the server is left alone for 30 s (stubs answer at once) (B1) |
 | Traffic API down → scheduled time + traffic_unavailable | Done | No traffic client, so always this path |
 | LLM parse fails → clarify or sliders, llm_parse_failed | Partial | Wired to the placeholder; real LLM wk 4 |
 | LLM explanation fails / numbers mismatch → template | Partial | Template is always used; check comes with the LLM (wk 5) |
@@ -341,10 +342,10 @@ All 26 guide keys are in both places with the same defaults. The 26 extra keys (
 | JWT access 15 min + refresh tokens | Done | Refresh jti whitelisted in Redis |
 | Rate limit in deps.py | Done | |
 | CORS limited to the app origin | Partial | Configurable list; defaults are localhost dev origins |
-| Secrets only in .env | Done | .env git-ignored and untracked; local values are not the defaults. No start-up guard (R6) |
+| Secrets only in .env | Done | .env git-ignored and untracked; the app refuses to start with the default or a <32-character JWT_SECRET unless DEMO_MODE=true and APP_ENV=dev (R6) |
 | HTTPS in production | Later | No deployment yet |
 | Store only phone_hash | Done | users has no phone column; logs show an 8-character hash prefix |
-| Locations out of logs (rounded to 3 decimals) | **Missing** | uvicorn's access log records `/v1/places/suggest?q=…&lat=…&lon=…` at full precision (R2) |
+| Locations out of logs (rounded to 3 decimals) | Done (2026-11-15) | `RoundCoordinatesFilter` on the root handler cuts every lat/lon in every log line, uvicorn's access log included, to 3 decimals (R2) |
 | crowd_feedback and route_choices carry no user id | Done | |
 | Voice files expire in 24 h | Partial | URL expires; the file deletion job is never scheduled (R5) |
 | Delete my data | Missing | |
@@ -383,8 +384,8 @@ All 26 guide keys are in both places with the same defaults. The 26 extra keys (
 | Repo, folders and .env.example created | Done | Later-week files still missing (section 3) |
 | Contracts signed off by both people | Partial | Files exist; no record of the ML person's approval (C1) |
 | All stubs return the correct format and pass contract tests | Done | |
-| Model client with fallback and model_call_log | Done | Timeout overshoot (B1) |
-| Database migrations, seed and GTFS load working | Partial | Migration and demo GTFS load work; seed_db.py missing |
+| Model client with fallback and model_call_log | Done | |
+| Database migrations, seed and GTFS load working | Done | Migrations 0001–0003, `scripts/seed_db.py`, GTFS and headway loaders |
 | Orchestrator runs end to end on stubs | Done | |
 | Filter, Pareto and ranking covered by unit tests | Done | |
 | Next-bus rule and What-If outputs working | Later (wk 4) | |
@@ -402,7 +403,7 @@ All 26 guide keys are in both places with the same defaults. The 26 extra keys (
 | O2 /v1/book carries request_id | Partial | In BookingRequest schema and fixture; endpoint wk 5 |
 | O3 Display fields | Done | Polyline is straight lines between stops, not OTP geometry |
 | O4 metrics.safety_factors | Done | In code and contract; PR approval not recorded |
-| O5 Warning code list | Partial | The 7 codes are defined. 6 extra `*_fallback` codes were added by the orchestrator without agreement; live_bus_missing never emitted yet |
+| O5 Warning code list | Partial | The 7 codes are defined. 6 extra `*_fallback` codes (orchestrator) and `fare_unknown` (2026-11-15) were added without agreement; live_bus_missing never emitted yet |
 | O6 Rail crowd rule | Done | |
 | O7 Support endpoints | Partial | auth, user, places, voice, admin done; booking and alerts wk 5 |
 | M1 Items list in input order | Done (backend side) | Client checks schema and length; ML confirmation not recorded |
@@ -416,21 +417,21 @@ All 26 guide keys are in both places with the same defaults. The 26 extra keys (
 
 | # | Where | Problem | Effect |
 |---|---|---|---|
-| B1 | `app/clients/model_client.py` | `httpx.Timeout(0.3)` limits each connection phase, not the whole call. A refused `localhost` connection took **621 ms** (probably IPv6 then IPv4) | "300 ms per batch" isn't kept; finish_scoring overruns its share and falls back (`scoring_fallback`) on every request while USE_STUB_FARE=false and no ML server runs |
-| B2 | `Makefile` | `seed` and `demo` call `scripts/seed_db.py` and `scripts/run_demo.py`, which don't exist | `make seed` / `make demo` fail |
-| B3 | `app/agents/last_mile/accessibility.py` | Reads an `osm_walkways` table that no migration creates | Accessibility is always unknown; `step_free` reason never shown |
+| B1 | `app/clients/model_client.py` | **Fixed 2026-11-15.** Was: `httpx.Timeout(0.3)` limited each connection phase, not the whole call (a refused `localhost` connection took 621 ms). Now the whole call runs in a worker thread under a hard MODEL_TIMEOUT_MS; MODEL_BASE_URL defaults to 127.0.0.1; after a connection failure the server is held for 30 s. Finding: on this PC a Python connect to a closed loopback port hangs until its timeout instead of being refused, so without the hold every call would cost 300 ms | Tests: a refused connection and a slow server fall back in < 350 ms. With USE_STUB_FARE=false and no ML server the first call per 30 s still pays 300 ms (last_mile may fall back once); set USE_STUB_FARE=true locally until the ML server runs |
+| B2 | `Makefile`, `tasks.ps1` | **Fixed 2026-11-15.** `scripts/seed_db.py` and `scripts/run_demo.py` exist (both were already wired in Makefile and tasks.ps1) | `seed` is idempotent (tested on the docker DB); `demo` verified against the running API |
+| B3 | `app/agents/last_mile/accessibility.py` | **Fixed 2026-11-15** (table): migration 0003 creates `osm_walkways` (tags jsonb, geom LineString 4326, GiST index) and the `OsmWalkway` model | Still no OSM data loaded, so accessibility stays unknown until a loader exists |
 | B4 | `app/agents/orchestrator/timing.py` (by design, documented) | A timed-out agent keeps running in its worker thread and can use clients after they were closed (`WinError 10038` seen) | Log noise and wasted work after timeouts |
 
 ### Risks
 
 | # | Risk | Where |
 |---|---|---|
-| R1 | A paid leg with no price at all (model and stub both failed) adds Rs 0 and only sets `cost_is_estimate` | `scoring/aggregate.py total_cost`; the filter then lets it pass a budget |
-| R2 | Full-precision user location and search text in the access log (section 13 says round to 3 decimals) | uvicorn.access via `core/logging.py`; GET /v1/places/suggest |
-| R3 | The first request after OTP (re)starts hits the 400 ms route-planner timeout and returns status error; there is no warm-up | Seen in `scripts/try_orchestrator.py` |
-| R4 | POST /v1/feedback needs no token and has no rate limit, so anyone can flood the ML person's crowd training data | `api/routes_feedback.py` |
+| R1 | **Fixed 2026-11-15.** A paid leg with no price at all now makes the journey's cost unknown: `total_cost_inr` holds only the priced legs, `cost_is_estimate` is true, warning `fare_unknown`; the filter fails max_cost_inr only when the known part exceeds it; Pareto neither drops nor favours it; it is ranked after every known-cost journey, never "cheapest", and the explanation says "fare not known" | `scoring/aggregate.py Cost`, `ScoredJourney.cost_known` (internal, not in the contract), `decision/filter.py`, `pareto.py`, `ranker.py`, `explain.py` |
+| R2 | **Fixed 2026-11-15** for locations: every lat/lon in every log line is cut to 3 decimals (`core/logging.py RoundCoordinatesFilter`). The search text `q=` is still logged | uvicorn.access via `core/logging.py`; GET /v1/places/suggest |
+| R3 | **Fixed 2026-11-15.** `RoutingClient.warm_up()` sends one transit query in the background at start-up (`app/main.py`); the route-planner node retries once with up to BUDGET_ROUTE_PLANNER_RETRY_MS (1000) after a 400 ms timeout, cut to the time left before the 1.8 s deadline | `orchestrator/nodes.py _route_planner`; tests with a cold fake OTP |
+| R4 | **Fixed 2026-11-15.** POST /v1/feedback needs the Bearer token (401) and allows 20 calls per hour per user (429); crowd_feedback rows still carry no user id. Frontend note in `tests/fixtures/README.md` | `api/routes_feedback.py`, `api/deps.py feedback_rate_limit` |
 | R5 | Voice files are never deleted (job exists, no worker in docker-compose) – personal data kept beyond 24 h | `data/voice_store.py`, docker-compose.yml |
-| R6 | The app starts with the default `jwt_secret="change-me"` when .env lacks it; no guard outside demo mode | `core/config.py` |
+| R6 | **Fixed 2026-11-15.** `create_app` raises unless DEMO_MODE=true and APP_ENV=dev when JWT_SECRET is `change-me` or shorter than 32 characters (`Settings.startup_problems`) | `core/config.py`, `app/main.py` |
 | R7 | With DEMO_MODE=false the real OTP is written to the log in plain text (documented TODO until SMS exists) | `api/routes_auth.py:113` |
 | R8 | No retention jobs: plan_requests (90 days), plan_results (24 h) and model_call_log grow forever | – |
 | R9 | No Dockerfile, no api/worker/ml-profile services in docker-compose, no CI | section 14 |
@@ -444,7 +445,7 @@ All 26 guide keys are in both places with the same defaults. The 26 extra keys (
 | 1. Never depend on a trained model | Kept | Every model has a stub; all 7 tested |
 | 2. Deterministic routing/filter/scoring/ranking; LLM only parses and words | Kept | No LLM in the code yet |
 | 3. contracts/ change only by a PR both approve | **Not evidenced** | contracts/agents changed in direct commits to `main` (e.g. `53c7d3a`, `c106ea7`); no PR or approval record |
-| 4. A failed model/API/LLM never kills a request | Kept, with gaps | R1 (silent Rs 0), B1 (slow fallback) |
+| 4. A failed model/API/LLM never kills a request | Kept | R1 and B1 fixed 2026-11-15 |
 | 5. Conventions (+05:30, _m/_min/_inr, prefixes, en/hi/mr, model_version) | Kept | Times are normalised to +05:30 rather than rejected |
 
 ### Code differs from the contracts or the documents
@@ -455,7 +456,7 @@ All 26 guide keys are in both places with the same defaults. The 26 extra keys (
 | C2 | Additions after Document 2: next_departures, accessibility.is_known, polyline and display fields, safety_factors, error, clarification_question, latest_safe_departure | Additive, optional (allowed) but not approved on record |
 | C3 | Route planner returns `list[Journey]`, not `{candidates, engine, engine_version}` | Internal interface |
 | C4 | 6 new warning codes (`*_fallback`) beyond the O5 list | Additive; the app shows a generic banner |
-| C5 | fare_rules has no `included_km` or `max_fare`, which the fare stub's tariffs need, so it can't hold the stub's values when load_fares.py arrives | Schema gap |
+| C5 | **Fixed 2026-11-15:** migration 0002 adds `included_km` and `max_fare` (nullable) to fare_rules; load_fares.py is still to come | Schema |
 | C6 | Polyline is straight lines between stops, not OTP leg geometry (guide section 6) | Display |
 | C7 | /v1/plan responses send every field (nulls included); the frontend fixtures were regenerated to match on 2026-11-15 | Shape now in sync |
 | C8 | Persisting the plan is synchronous in the route, not "asynchronously" (section 8 step 8) | Behaviour; about 10–20 ms |
@@ -466,4 +467,5 @@ All 26 guide keys are in both places with the same defaults. The 26 extra keys (
 
 - **Weeks 1–3 are done.** The form request runs end to end through LangGraph on real OTP in under 1 s, and the section 15 story passes as an automated e2e test. Configuration (section 4), tables (section 5), validators (section 7) and the orchestrator design (section 8) match the guide.
 - **Next by plan:** week 4 (Conversation agent, Next-bus/What-If, Redis partial parse), then week 5 (booking, alerts, LLM explanation, ASR/TTS).
-- **Should be fixed regardless of week:** B1 (model timeout), B2 (Makefile), R2 (location in logs), R4 (unauthenticated feedback), R5/R8 and "Delete my data" (retention and privacy), R1 (unknown fare counted as Rs 0), and a contract sign-off record (golden rule 3).
+- **Fixed on 2026-11-15:** B1 (hard model timeout + 30 s hold), B2 (seed_db.py, run_demo.py), B3 (osm_walkways table), R1 (unknown fare never Rs 0), R2 (coordinates rounded in every log line), R3 (OTP warm-up and route-planner retry), R4 (feedback needs a token, 20/hour), R6 (JWT secret guard), C5 (fare_rules columns). Suite: 571 tests, ruff and mypy clean.
+- **Still open regardless of week:** R5/R8 and "Delete my data" (retention and privacy), R7 (plaintext OTP in the log outside demo mode), the OSM loader for osm_walkways, load_fares.py, and a contract sign-off record (golden rule 3). Locally, with no ML server running, set USE_STUB_FARE=true to avoid one 300 ms fare call per 30 s.

@@ -6,6 +6,8 @@ uses a real closed port to prove the connection error path."""
 from __future__ import annotations
 
 import json
+import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,7 @@ from typing import Any
 import httpx
 import pytest
 
+from app.clients import model_client
 from app.clients.model_client import STUB_WARNING, ModelClient
 from app.core.config import MODEL_NAMES, Settings
 from app.stubs import MODEL_VERSIONS, STUBS
@@ -127,6 +130,72 @@ def test_falls_back_on_timeout() -> None:
     assert res.used_stub is True
     assert res.warning == "safety_is_estimate"
     assert res.error is not None and "ReadTimeout" in res.error
+
+
+def test_refused_connection_falls_back_within_the_batch_limit() -> None:
+    """B1: a refused 127.0.0.1 port answers from the stub in well under 350 ms."""
+    items = items_for("fare")
+    with ModelClient(
+        settings=SETTINGS, base_url="http://127.0.0.1:9", timeout_ms=300, use_stub=ALL_REAL
+    ) as client:
+        started = time.perf_counter()
+        res = client.predict("fare", items)
+        elapsed_ms = (time.perf_counter() - started) * 1000
+    assert res.used_stub is True and res.error is not None
+    assert elapsed_ms < 350, f"fallback took {elapsed_ms:.0f} ms"
+    assert res.latency_ms < 350
+
+
+def test_after_a_connection_failure_the_server_is_left_alone_for_a_while(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One refused connection holds the server: the next calls answer from the stub at once,
+    without a connection attempt; after the hold the server is tried again."""
+    attempts: list[str] = []
+
+    def refused(request: httpx.Request) -> httpx.Response:
+        attempts.append(request.url.path)
+        raise httpx.ConnectError("connection refused", request=request)
+
+    with client_with(refused) as client:
+        first = client.predict("fare", items_for("fare"))
+        second = client.predict("crowd", items_for("crowd"))  # another model, same server
+        assert first.used_stub and "ConnectError" in (first.error or "")
+        assert second.used_stub and "unreachable" in (second.error or "")
+        assert attempts == ["/predict/fare"]  # the second call never touched the network
+        view = client.for_request()
+        assert "unreachable" in (view.predict("safety", items_for("safety")).error or "")
+        assert len(attempts) == 1  # the hold is shared with the per-request views
+        monkeypatch.setattr(model_client, "UNREACHABLE_HOLD_S", 0.0)
+        client._held_until[0] = 0.0  # the hold is over
+        client.predict("fare", items_for("fare"))
+        assert attempts == ["/predict/fare", "/predict/fare"]
+
+
+def test_the_timeout_is_a_hard_limit_on_the_whole_call() -> None:
+    """A server that answers too slowly (here: a 1 s handler) loses to the stub at 100 ms."""
+
+    finished = threading.Event()
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        time.sleep(0.5)
+        finished.set()
+        return httpx.Response(200, json={"items": STUBS["crowd"](items_for("crowd"))})
+
+    with ModelClient(
+        settings=SETTINGS,
+        base_url="http://ml-serving.test",
+        timeout_ms=100,
+        use_stub=ALL_REAL,
+        transport=httpx.MockTransport(slow),
+    ) as client:
+        started = time.perf_counter()
+        res = client.predict("crowd", items_for("crowd"))
+        elapsed_ms = (time.perf_counter() - started) * 1000
+    assert res.used_stub is True
+    assert res.error is not None and "100 ms" in res.error
+    assert elapsed_ms < 350, f"fallback took {elapsed_ms:.0f} ms"
+    assert finished.wait(2.0)  # the abandoned call ends in its thread; its answer was dropped
 
 
 def test_falls_back_on_http_error() -> None:

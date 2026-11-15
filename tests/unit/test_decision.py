@@ -187,6 +187,57 @@ def test_pareto_drops_are_logged_not_listed(caplog: pytest.LogCaptureFixture) ->
     assert result.pareto_dropped == [("E", "A")]
 
 
+# --------------------------------------------------------------------------- unknown cost (R1)
+
+
+def unpriced(
+    jid: str, known_part: float, numbers: tuple[float, float, float, int, float]
+) -> Candidate:
+    """A journey whose bus fare is missing: total_cost_inr holds only the priced part."""
+    time, crowd, safety, walk, p = numbers
+    cand = make(jid, [("bus", "9")], time, known_part, crowd, safety, walk, p)
+    cand.scored.mark_cost_unknown()
+    return cand
+
+
+# tempting numbers: fastest, safest, least crowded, least walking, most reliable - and "Rs 0"
+U = unpriced("U", 0, (30, 0.2, 0.9, 50, 0.97))
+
+
+def test_unknown_cost_fails_the_budget_only_when_the_known_part_exceeds_it() -> None:
+    assert limits.apply([U], Constraints(max_cost_inr=100)).failed == []
+    over = unpriced("V", 120, (30, 0.2, 0.9, 50, 0.97))  # Rs 120 of auto mile already priced
+    assert limits.apply([over], Constraints(max_cost_inr=100)).removed == [("V", "over_budget")]
+
+
+def test_unknown_cost_neither_dominates_nor_is_dominated() -> None:
+    kept, dropped = pareto.front([A, U, E])
+    assert [c.id for c in kept] == ["A", "U"]
+    assert dropped == [("E", "A")]  # U beat A and E on every number but its cost is unknown
+
+
+def test_unknown_cost_is_ranked_after_every_known_cost_and_is_never_cheapest() -> None:
+    ranked = ranker.score_all([A, U, C], W)
+    assert [s.candidate.id for s in ranked][-1] == "U"  # the best numbers of the three, still last
+    # the same numbers with a known Rs 0 fare win outright: the unknown cost is what demotes it
+    priced = make("K", [("bus", "9")], 30, 0, 0.2, 0.9, 50, 0.97)
+    assert [s.candidate.id for s in ranker.score_all([A, priced, C], W)][0] == "K"
+    assert ranked[-1].norms["cost"] == 1.0  # no cost credit
+    codes = ranker.reasons(ranked, has_deadline=False)
+    assert "cheapest" in codes["C"] and "cheapest" not in codes["U"]
+    assert "fastest" in codes["U"]  # its other numbers are real
+
+
+def test_unknown_cost_is_explained_as_not_known_not_as_rs_0() -> None:
+    result = decide([U], request())
+    assert result.explanation_text.startswith("Best: Bus 9. fare not known, about 30 min")
+    facts = {f.key: f.value for f in result.facts}
+    assert facts["best.cost_inr"] is None
+    assert decide([U], request(lang="mr")).explanation_text.startswith(
+        "सर्वोत्तम पर्याय: बस 9. भाडे माहीत नाही"
+    )
+
+
 # --------------------------------------------------------------------------- normalise and score
 
 

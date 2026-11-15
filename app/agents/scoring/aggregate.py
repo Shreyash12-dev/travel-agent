@@ -19,6 +19,9 @@ p_on_time      Bus/metro/train journeys: the LOWEST on-time chance of their tran
 total_cost     Every paid leg: the fare model's price for bus/metro/train and direct auto/cab
                legs, plus the auto/cab miles the Last-mile agent already priced.
                cost_is_estimate is true as soon as ONE of those prices is an estimate.
+               A paid leg with no price at all (model and stub both failed) is never counted
+               as Rs 0: the cost is marked unknown (is_known false, is_estimate true), the
+               total holds only the priced legs and the response warns fare_unknown.
 crowd          The WORST transit leg (highest crowd_score) gives crowd_level, crowd_score and
                seat_chance: you stand on your most packed bus. No transit: Low, 0, seat 1.
                Transit with no crowd answer at all: neutral Medium, 0.5, seat 0.5.
@@ -199,10 +202,17 @@ def p_on_time(
 # --------------------------------------------------------------------------- money
 
 
-def total_cost(journey: Journey, outcomes: Mapping[str, LegOutcome]) -> tuple[float, bool]:
-    """(total_cost_inr, cost_is_estimate). A paid leg without any price counts as estimate 0."""
+@dataclass(frozen=True)
+class Cost:
+    total_inr: float  # the priced legs only when is_known is False
+    is_estimate: bool
+    is_known: bool = True  # False: at least one paid leg has no price at all
+
+
+def total_cost(journey: Journey, outcomes: Mapping[str, LegOutcome]) -> Cost:
+    """The journey's cost; a paid leg without any price makes it unknown (never Rs 0)."""
     miles = road_miles(journey)
-    total, estimate = 0.0, False
+    total, estimate, known = 0.0, False, True
     for leg in journey.legs:
         if kind(leg) == "walk":
             continue
@@ -212,11 +222,11 @@ def total_cost(journey: Journey, outcomes: Mapping[str, LegOutcome]) -> tuple[fl
             continue
         out = outcomes.get(leg.leg_id, LegOutcome())
         if out.fare_inr is None:
-            estimate = True  # fare unknown: never invent a price, flag it
+            estimate, known = True, False  # never invent a price: flag it
             continue
         total += out.fare_inr
         estimate |= out.fare_is_estimate
-    return round(total, 2), estimate
+    return Cost(round(total, 2), estimate, known)
 
 
 # --------------------------------------------------------------------------- crowd

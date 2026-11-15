@@ -2,7 +2,8 @@
 
 Budget (section 12, configurable in .env):
     conversation                600 ms  (skipped for form requests)
-    route planner               400 ms
+    route planner               400 ms  + one retry of up to 1000 ms when the first OTP call
+                                        timed out (cold OTP), never past the global deadline
     last-mile + scoring         500 ms  shared: the parallel fork, then finish_scoring gets what
                                         the slower branch left (at least MIN_STEP_S)
     next-bus and what-if        200 ms
@@ -69,6 +70,7 @@ class Budgets:
 
     conversation_s: float = 0.6
     route_planner_s: float = 0.4
+    route_planner_retry_s: float = 1.0
     last_mile_scoring_s: float = 0.5
     next_bus_s: float = 0.2
     decision_s: float = 0.3
@@ -80,6 +82,7 @@ class Budgets:
         return cls(
             conversation_s=cfg.budget_conversation_ms / 1000,
             route_planner_s=cfg.budget_route_planner_ms / 1000,
+            route_planner_retry_s=cfg.budget_route_planner_retry_ms / 1000,
             last_mile_scoring_s=cfg.budget_last_mile_scoring_ms / 1000,
             next_bus_s=cfg.budget_next_bus_ms / 1000,
             decision_s=cfg.budget_decision_ms / 1000,

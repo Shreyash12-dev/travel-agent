@@ -200,6 +200,46 @@ async def test_otp_down_gives_status_error_with_retry_message() -> None:
     assert_contract(response)
 
 
+class ColdOtp(FakeOtp):
+    """Fixture OTP that answers slowly until `ready_at`, then at once (a cold start)."""
+
+    def __init__(self, slow_for_s: float, slow_s: float) -> None:
+        bus = json.loads(OTP_FIXTURE.read_text(encoding="utf-8"))
+        car = plan_body([street_itinerary("CAR", "08:16", "08:58", 19000.0)])
+        super().__init__({"BUS": bus, "CAR": car})
+        self.ready_at = time.perf_counter() + slow_for_s
+        self.slow_s = slow_s
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if time.perf_counter() < self.ready_at:
+            time.sleep(self.slow_s)
+        return super().__call__(request)
+
+
+async def test_a_cold_otp_gets_one_retry_with_a_longer_timeout() -> None:
+    """R3: the first attempt (200 ms) times out, the retry (up to 1 s) answers: status ok."""
+    otp = ColdOtp(slow_for_s=0.3, slow_s=0.8)
+    budgets = Budgets(**{**GENEROUS.__dict__, "route_planner_s": 0.2, "route_planner_retry_s": 1.0})
+    timings: dict[str, int] = {}
+    response = await run(form_request(), deps=deps(otp, budgets=budgets), timings=timings)
+
+    assert response.status == "ok" and response.recommendations
+    assert "routing_unavailable" not in (response.error.code if response.error else "")
+    assert 200 <= timings["route_planner"] < 1300  # first attempt + the retry
+    kinds = otp.kinds()
+    assert kinds.count("BUS") == 2  # every query went out twice: attempt one, then the retry
+
+
+async def test_no_retry_past_the_global_deadline() -> None:
+    otp = ColdOtp(slow_for_s=5.0, slow_s=0.6)
+    budgets = Budgets(**{**GENEROUS.__dict__, "route_planner_s": 0.2, "deadline_s": 0.1})
+    started = time.perf_counter()
+    response = await run(form_request(), deps=deps(otp, budgets=budgets))
+    assert response.status == "error"
+    assert response.error is not None and response.error.code == "routing_unavailable"
+    assert time.perf_counter() - started < 1.0  # gave up after the first attempt
+
+
 async def test_no_route_at_all_is_an_error_too() -> None:
     response = await run(form_request(), deps=deps(FakeOtp()))  # OTP up, every answer empty
     assert response.status == "error"

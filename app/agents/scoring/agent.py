@@ -25,7 +25,8 @@ database context is loaded once, by score_transit, and reused.
 Never drops a journey (CLAUDE.md rule 4). Whenever a stub, a rule table or a missing input stands
 in for a real answer, its warning code is appended to `warnings` (the orchestrator passes the
 response's list): crowd_is_estimate, delay_is_estimate, safety_is_estimate, fare_is_estimate,
-traffic_unavailable. Output order = input order.
+traffic_unavailable; fare_unknown when a paid leg got no price at all (see aggregate.total_cost).
+Output order = input order.
 """
 
 from __future__ import annotations
@@ -164,7 +165,7 @@ def score_journey(
     arrive_by = parsed.constraints.arrive_by
     p50 = agg.time_min(journey, outcomes, cfg.walk_speed_m_per_min, quantile="p50")
     p90 = max(p50, agg.time_min(journey, outcomes, cfg.walk_speed_m_per_min, quantile="p90"))
-    cost, cost_estimate = agg.total_cost(journey, outcomes)
+    cost = agg.total_cost(journey, outcomes)
     level, crowd_score, seat = agg.crowd(journey, outcomes)
 
     safety_items = answers["safety"].items
@@ -180,8 +181,8 @@ def score_journey(
         time_min_p50=p50,
         time_min_p90=p90,
         p_on_time=agg.p_on_time(journey, outcomes, p50, p90, arrive_by, cfg.default_slack_min),
-        total_cost_inr=cost,
-        cost_is_estimate=cost_estimate,
+        total_cost_inr=cost.total_inr,
+        cost_is_estimate=cost.is_estimate,
         crowd_level=level,
         crowd_score=crowd_score,
         seat_chance=seat,
@@ -195,6 +196,8 @@ def score_journey(
         metrics=metrics,
         model_versions=versions,
     )
+    if not cost.is_known:
+        scored.mark_cost_unknown()
     return scored, rail_table
 
 
@@ -248,6 +251,8 @@ async def run(
         result, rail_table = score_journey(journey, plan, answers, parsed_request, cfg)
         if rail_table:
             codes.append("crowd_is_estimate")
+        if not result.cost_known:
+            codes.append("fare_unknown")  # a paid leg without any price (model and stub failed)
         scored.append(result)
 
     if warnings is not None:

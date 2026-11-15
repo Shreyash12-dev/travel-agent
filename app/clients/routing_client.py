@@ -23,6 +23,7 @@ PlanResult into Journey objects with prefixed IDs; this module knows nothing abo
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections.abc import Sequence
@@ -46,6 +47,10 @@ STREET_MODES: frozenset[str] = frozenset({"WALK", "CAR"})  # OTP PlanDirectMode
 TRANSIT_MODES: frozenset[str] = frozenset({"BUS", "RAIL", "SUBWAY", "TRAM", "MONORAIL"})
 ALL_TRANSIT = "TRANSIT"  # pseudo-mode: every transit mode in the graph, walking to/from stops
 OTP_MODES: frozenset[str] = STREET_MODES | TRANSIT_MODES | {ALL_TRANSIT}
+
+# warm_up(): Hinjewadi Phase 1 -> Swargate, the demo trip (inside the Pune graph)
+WARM_UP_FROM = Coordinates(lat=18.5913, lon=73.7389)
+WARM_UP_TO = Coordinates(lat=18.5018, lon=73.8636)
 
 PLAN_QUERY = """
 query Plan(
@@ -240,6 +245,24 @@ class RoutingClient:
             latency_ms,
         )
         return result
+
+    # ------------------------------------------------------------------ warm-up
+    async def warm_up(self) -> bool:
+        """One small transit query so the first user request does not pay OTP's cold start.
+
+        Run in the background at app start-up (app/main.py). Never raises: OTP being down at
+        start-up is logged and the first real request reports it as usual. Returns whether OTP
+        answered.
+        """
+        try:
+            result = await asyncio.to_thread(
+                self.plan, WARM_UP_FROM, WARM_UP_TO, (ALL_TRANSIT,), num_itineraries=1
+            )
+        except UpstreamDownError as exc:
+            log.warning("otp warm-up skipped: %s", exc)
+            return False
+        log.info("otp warm-up done in %d ms", result.latency_ms)
+        return True
 
     # ------------------------------------------------------------------ internals
     def _graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:

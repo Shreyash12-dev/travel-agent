@@ -23,6 +23,11 @@ class Candidate:
         return self.scored.metrics
 
     @property
+    def cost_known(self) -> bool:
+        """False when a paid leg had no price: total_cost_inr is only the priced part."""
+        return self.scored.cost_known
+
+    @property
     def arrival_p50(self) -> datetime:
         """Typical arrival: departure plus the typical door-to-door time."""
         return self.journey.depart + timedelta(minutes=self.m.time_min_p50)

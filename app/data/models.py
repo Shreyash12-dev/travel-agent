@@ -15,6 +15,7 @@ from typing import Any
 from geoalchemy2 import Geometry
 from sqlalchemy import (
     ARRAY,
+    BigInteger,
     Boolean,
     CheckConstraint,
     Date,
@@ -35,6 +36,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 CROWD_FEEDBACK_LEVELS = ("Empty", "Seats", "Standing", "Packed")
 NIGHT_MODES = ("auto", "on", "off")
 POINT = Geometry(geometry_type="POINT", srid=4326, spatial_index=False)
+LINESTRING = Geometry(geometry_type="LINESTRING", srid=4326, spatial_index=False)
 
 
 def _now() -> Any:
@@ -309,11 +311,28 @@ class FareRule(Base):
     per_km: Mapped[Decimal] = mapped_column(Numeric(8, 2), nullable=False)
     night_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, server_default="0")
     min_fare: Mapped[Decimal] = mapped_column(Numeric(8, 2), nullable=False)
+    # the fare stub's tariff fields (migration 0002): km covered by base_fare, and a fare cap
+    included_km: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
+    max_fare: Mapped[Decimal | None] = mapped_column(Numeric(8, 2))
     effective_date: Mapped[date] = mapped_column(Date, nullable=False)
 
     __table_args__ = (
         UniqueConstraint("city", "mode", "effective_date", name="uq_fare_rules_city_mode_date"),
     )
+
+
+class OsmWalkway(Base):
+    """OSM ways with their tags, read by last_mile/accessibility.py (migration 0003); empty until
+    a loader for the OSM extract exists."""
+
+    __tablename__ = "osm_walkways"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    osm_id: Mapped[int | None] = mapped_column(BigInteger)
+    tags: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    geom: Mapped[Any] = mapped_column(LINESTRING, nullable=False)
+
+    __table_args__ = (Index("ix_osm_walkways_osm_id", "osm_id"),)
 
 
 class HolidayEvent(Base):

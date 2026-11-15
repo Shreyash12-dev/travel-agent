@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -29,6 +30,9 @@ from app.data import cache, db
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or get_settings()
     setup_logging(cfg.log_level)
+    problems = cfg.startup_problems()
+    if problems:  # a weak JWT secret outside the local demo: refuse to start (section 13)
+        raise RuntimeError("refusing to start: " + "; ".join(problems))
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -42,9 +46,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # OTP and ML clients live as long as the app (connection pools; POST /v1/plan)
         app.state.otp = RoutingClient(settings=cfg)
         app.state.models = ModelClient(settings=cfg)
+        # One query in the background so the first user does not pay OTP's cold start (R3)
+        app.state.otp_warm_up = asyncio.create_task(app.state.otp.warm_up())
         try:
             yield
         finally:
+            app.state.otp_warm_up.cancel()
             app.state.otp.close()
             app.state.models.close()
             await app.state.engine.dispose()

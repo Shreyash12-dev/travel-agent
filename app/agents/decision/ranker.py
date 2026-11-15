@@ -16,6 +16,9 @@ Score (weights from the request, six keys summing to 1, so the score is 0..1)
     time weight, the slowest none of it.
 
 Rank: highest score first; ties go to the faster, then the cheaper journey, then the id.
+A journey with an unknown cost (a paid leg without any price) gets no cost credit (cost_norm 1,
+as the most expensive of the list) and is ranked after every journey with a known cost, whatever
+its score; it is never "cheapest".
 Then the rank model (/predict/rank, one call) may reorder for the user; the stub keeps the order.
 
 Reasons (codes the app turns into chips), compared within the ranked list:
@@ -75,7 +78,7 @@ def score_one(
 def score_all(candidates: Sequence[Candidate], weights: Weights) -> list[Scored]:
     """Score every candidate against the others, best first."""
     times = normalise([c.m.time_min_p50 for c in candidates])
-    costs = normalise([c.m.total_cost_inr for c in candidates])
+    costs = _cost_norms(candidates)
     walks = normalise([float(c.m.walk_m) for c in candidates])
     scored = [
         Scored(
@@ -88,12 +91,20 @@ def score_all(candidates: Sequence[Candidate], weights: Weights) -> list[Scored]
     return sorted(
         scored,
         key=lambda s: (
+            not s.candidate.cost_known,  # known costs first
             -s.score,
             s.candidate.m.time_min_p50,
             s.candidate.m.total_cost_inr,
             s.candidate.id,
         ),
     )
+
+
+def _cost_norms(candidates: Sequence[Candidate]) -> list[float]:
+    """Cost normalised over the journeys whose cost is known; the others get 1 (no credit)."""
+    known = [c.m.total_cost_inr for c in candidates if c.cost_known]
+    norms = iter(normalise(known))
+    return [next(norms) if c.cost_known else 1.0 for c in candidates]
 
 
 def rerank(
@@ -149,7 +160,8 @@ def _best(
 
 def reasons(ranked: Sequence[Scored], *, has_deadline: bool) -> dict[str, list[str]]:
     """journey_id -> reason codes, in a fixed order."""
-    cheapest = _best(ranked, lambda m: m.total_cost_inr, higher=False) or set()
+    priced = [s for s in ranked if s.candidate.cost_known]
+    cheapest = _best(priced, lambda m: m.total_cost_inr, higher=False) or set()
     fastest = _best(ranked, lambda m: m.time_min_p50, higher=False) or set()
     safest = _best(ranked, lambda m: m.safety_score, higher=True) or set()
     calm = _best(ranked, lambda m: m.crowd_score, higher=False) or set()

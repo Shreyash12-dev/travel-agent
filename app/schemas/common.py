@@ -81,6 +81,7 @@ KNOWN_WARNING_CODES: tuple[str, ...] = (
     "live_bus_missing",
     "traffic_unavailable",
     "llm_parse_failed",
+    "fare_unknown",  # added 2026-11-15: a paid leg had no price at all (fare model and stub failed)
 )
 KNOWN_REMOVED_REASONS: tuple[str, ...] = (
     "over_budget",

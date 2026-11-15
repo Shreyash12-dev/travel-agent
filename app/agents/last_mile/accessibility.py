@@ -1,9 +1,9 @@
 """Accessibility of the first and last walk: step_free and footpath_quality (Agent 4, step 2).
 
 Source: OSM ways with their tags in PostGIS, table osm_walkways(tags jsonb, geom LineString 4326),
-filled later from the D3 OSM extract. It is not loaded yet, so today every walk comes back as
-UNKNOWN: step_free false, footpath_quality fair, is_known false. The defaults are conservative on
-purpose: the app must never call a walk step-free without evidence.
+created by migration 0003 and filled later from the D3 OSM extract. While it is empty every walk
+comes back as UNKNOWN: step_free false, footpath_quality fair, is_known false. The defaults are
+conservative on purpose: the app must never call a walk step-free without evidence.
 
 How it works once tags are loaded
 - load_accessibility() runs ONE query for all walk segments of the request: for each segment

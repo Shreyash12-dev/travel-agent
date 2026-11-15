@@ -183,6 +183,7 @@ def test_finish_scoring_gets_what_the_slower_branch_left(
 def test_budgets_come_from_the_settings_in_seconds() -> None:
     budgets = Budgets.from_settings(Settings(budget_route_planner_ms=900, deadline_ms=1500))
     assert budgets.route_planner_s == 0.9 and budgets.deadline_s == 1.5
+    assert budgets.route_planner_retry_s == 1.0  # the default, BUDGET_ROUTE_PLANNER_RETRY_MS
     assert Budgets.from_settings(Settings()).last_mile_scoring_s == 0.5
 
 

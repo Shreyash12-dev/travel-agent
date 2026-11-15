@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 import redis.asyncio as redis
 from fastapi import Depends, Request
@@ -70,13 +70,22 @@ def get_clock() -> Callable[[], datetime]:
 ClockDep = Annotated[Callable[[], datetime], Depends(get_clock)]
 
 
-class RateLimiter:
-    """Fixed window per user: key rate:{user_id}:{minute}, INCR + 60 s expiry.
+Window = Literal["minute", "hour"]
+WINDOW_FORMAT: dict[Window, tuple[str, int]] = {
+    "minute": ("%Y%m%d%H%M", 60),
+    "hour": ("%Y%m%d%H", 3600),
+}
 
+
+class RateLimiter:
+    """Fixed window per user: key {scope}:{user_id}:{window}, INCR + expiry of the window.
+
+    The plan limit is rate:{user_id}:{UTC minute} with a 60 s expiry (30 per minute by default);
+    the feedback limit is feedback:{user_id}:{UTC hour} with a 3600 s expiry (20 per hour).
     If Redis is unreachable the request is allowed and a warning is logged: a cache outage must not
     take the whole API down (golden rule 4). Over the limit -> 429 in the standard error format.
     `clock` gives the current time (UTC wall clock in production); tests pass a frozen one so a
-    burst of requests cannot straddle a minute boundary.
+    burst of requests cannot straddle a window boundary.
     """
 
     def __init__(
@@ -84,24 +93,34 @@ class RateLimiter:
         limit: int | None = None,
         scope: str = "rate",
         clock: Callable[[], datetime] = utc_now,
+        *,
+        per: Window = "minute",
+        what: str = "plan",
     ) -> None:
         self.limit = limit
         self.scope = scope
         self.clock = clock
+        self.per = per
+        self.what = what
 
     async def __call__(self, user: CurrentUser, client: RedisDep, settings: SettingsDep) -> None:
         limit = self.limit if self.limit is not None else settings.plan_rate_limit_per_min
-        minute = self.clock().astimezone(UTC).strftime("%Y%m%d%H%M")
-        key = f"{self.scope}:{user.id}:{minute}"
+        fmt, expiry_s = WINDOW_FORMAT[self.per]
+        window = self.clock().astimezone(UTC).strftime(fmt)
+        key = f"{self.scope}:{user.id}:{window}"
         try:
             count = await client.incr(key)
             if count == 1:
-                await client.expire(key, 60)
+                await client.expire(key, expiry_s)
         except Exception as exc:  # noqa: BLE001 - fail open, see docstring
             log.warning("rate limiter unavailable (%s); allowing request", exc)
             return
         if count > limit:
-            raise RateLimitedError(f"limit is {limit} plan calls per minute; try again shortly")
+            raise RateLimitedError(
+                f"limit is {limit} {self.what} calls per {self.per}; try again shortly"
+            )
 
 
 plan_rate_limit = RateLimiter()  # limit from PLAN_RATE_LIMIT_PER_MIN at call time
+FEEDBACK_PER_HOUR = 20  # crowd taps and ratings: enough for a commute, too few for a flood
+feedback_rate_limit = RateLimiter(FEEDBACK_PER_HOUR, scope="feedback", per="hour", what="feedback")

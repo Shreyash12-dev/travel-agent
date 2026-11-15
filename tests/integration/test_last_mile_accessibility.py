@@ -1,8 +1,9 @@
 """accessibility.load_accessibility against the docker PostGIS.
 
-No OSM tags are loaded today, so the real path is "table missing -> unknown". The tag path is
-exercised with a TEMPORARY osm_walkways table (visible only to this session, gone afterwards).
-Skipped when Postgres is not reachable.
+Migration 0003 creates osm_walkways, but no OSM tags are loaded yet, so the real path today is
+"no ways near the walk -> unknown". The tag path is exercised with a TEMPORARY osm_walkways table
+(it shadows the real one for this session only and is gone afterwards). Skipped when Postgres is
+not reachable.
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ async def session() -> AsyncIterator[AsyncSession]:
         await engine.dispose()
 
 
-async def test_without_an_osm_table_every_walk_is_unknown(session: AsyncSession) -> None:
+async def test_without_osm_tags_near_the_walk_it_is_unknown(session: AsyncSession) -> None:
     result = await load_accessibility(session, [(STOP, DEST)])
     assert result == {segment_key(STOP, DEST): UNKNOWN}
 

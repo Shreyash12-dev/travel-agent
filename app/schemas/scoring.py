@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import Field, model_validator
+from pydantic import Field, PrivateAttr, model_validator
 
 from app.schemas.common import (
     Accessibility,
@@ -46,3 +46,15 @@ class ScoredJourney(StrictModel):
     model_versions: dict[ModelName, str] = Field(
         default_factory=dict, description="model_version of every model that contributed"
     )
+    # Internal, not in the contract: False when a paid leg had no price at all (fare model AND
+    # stub failed). metrics.total_cost_inr then holds only the priced legs, cost_is_estimate is
+    # true and the response carries the warning fare_unknown. The Decision agent never lets such
+    # a journey look cheap: it is ranked after journeys with a known cost (Backend Guide 10.3).
+    _cost_known: bool = PrivateAttr(default=True)
+
+    @property
+    def cost_known(self) -> bool:
+        return self._cost_known
+
+    def mark_cost_unknown(self) -> None:
+        self._cost_known = False

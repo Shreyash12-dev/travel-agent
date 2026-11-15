@@ -75,7 +75,7 @@ def test_models_status_lists_every_model_with_flags(client: TestClient) -> None:
     r = client.get("/v1/models/status")
     assert r.status_code == 200
     body = r.json()
-    assert body["model_base_url"] == "http://localhost:9000"
+    assert body["model_base_url"] == "http://127.0.0.1:9000"
     assert body["timeout_ms"] == 300
     names = [m["name"] for m in body["models"]]
     assert names == list(MODEL_NAMES)

@@ -49,6 +49,11 @@ Auth responses (`/v1/auth/otp/request`, `/v1/auth/otp/verify`, `/v1/auth/refresh
 documented by the live OpenAPI page at `/docs`; with `DEMO_MODE=true` the OTP `123456` logs in any
 phone number.
 
+**POST /v1/feedback needs the Bearer token** (since 2026-11-15; `401` without it) and allows
+20 calls per hour per user (`429` with `error.code` `rate_limited`, the `error_response.json`
+shape). The body is unchanged (`feedback_request.json`) and the tap is still stored without any
+user id; the token only stops spam.
+
 ## What to read in `plan_response_ok.json`
 
 - `recommendations[]` in rank order: `rank`, `score`, `journey`, `metrics`, `reasons`, and
@@ -68,7 +73,10 @@ phone number.
   `estimate_from_schedule` means softer wording and a Schedule based tag.
 - `what_if[]` has four tabs; `latest_safe_departure` is the line under them.
 - `warnings[]`: `crowd_is_estimate`, `delay_is_estimate`, `safety_is_estimate`, `fare_is_estimate`,
-  `live_bus_missing`, `traffic_unavailable`, `llm_parse_failed`. Unknown codes go to the debug log.
+  `live_bus_missing`, `traffic_unavailable`, `llm_parse_failed`, and `fare_unknown` (a fare could
+  not be priced at all: that journey's `total_cost_inr` holds only its priced legs and
+  `cost_is_estimate` is true; show "fare not known" rather than the number). Unknown codes go to
+  the debug log.
 - `status: clarify` carries `clarification_question`; resend the answer as text with the same
   `request_id`. `status: error` carries `error.code` and `error.message`; show Retry with the same
   `request_id`.

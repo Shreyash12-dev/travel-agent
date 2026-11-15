@@ -63,11 +63,16 @@ def violation_values(lang: Language | str, v: Violation) -> dict[str, str]:
     return {"value": str(round(v.value * 100)), "limit": str(round(v.limit * 100))}
 
 
+def cost_text(lang: Language | str, c: Candidate) -> str:
+    """'Rs 55', or 'fare not known' when a paid leg has no price (never a made-up Rs 0)."""
+    return money(lang, c.m.total_cost_inr) if c.cost_known else t(lang, "cost_unknown")
+
+
 def _summary_facts(prefix: str, c: Candidate, lang: Language | str) -> list[Fact]:
     return [
         Fact(f"{prefix}.journey_id", c.id),
         Fact(f"{prefix}.label", journey_label(c.journey, lang)),
-        Fact(f"{prefix}.cost_inr", c.m.total_cost_inr),
+        Fact(f"{prefix}.cost_inr", c.m.total_cost_inr if c.cost_known else None),
         Fact(f"{prefix}.time_min", round(c.m.time_min_p50)),
         Fact(f"{prefix}.walk_m", c.m.walk_m),
         Fact(f"{prefix}.p_on_time_pct", round(c.m.p_on_time * 100)),
@@ -79,7 +84,7 @@ def _summary_text(key: str, c: Candidate, lang: Language | str) -> str:
         lang,
         key,
         label=journey_label(c.journey, lang),
-        cost=money(lang, c.m.total_cost_inr),
+        cost=cost_text(lang, c),
         minutes=round(c.m.time_min_p50),
         walk_m=c.m.walk_m,
     )

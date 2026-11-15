@@ -10,6 +10,10 @@ Whatever weights the user picks, a dominated journey can never score higher than
 dominates it, so dropping it only removes clutter. Two journeys with identical numbers do not
 dominate each other (neither is strictly better), so both stay. Dominated journeys are logged but
 not listed in the response's removed list (that list is for limits the user set).
+
+A journey with an unknown cost (a paid leg without any price) is left out of the comparison: its
+total_cost_inr is only the priced part, so it must neither beat another journey on cost nor be
+dropped for a number nobody knows. It always stays; the ranking puts it last.
 """
 
 from __future__ import annotations
@@ -51,8 +55,12 @@ def front(candidates: Sequence[Candidate]) -> tuple[list[Candidate], list[tuple[
     """(kept in input order, [(dropped_id, dominated_by_id)])."""
     kept: list[Candidate] = []
     dropped: list[tuple[str, str]] = []
+    comparable = [c for c in candidates if c.cost_known]
     for b in candidates:
-        winner = next((a for a in candidates if a is not b and dominates(a.m, b.m)), None)
+        if not b.cost_known:
+            kept.append(b)
+            continue
+        winner = next((a for a in comparable if a is not b and dominates(a.m, b.m)), None)
         if winner is None:
             kept.append(b)
         else:

@@ -22,6 +22,7 @@ MODE_NAMES: dict[str, dict[str, str]] = {
 TEMPLATES: dict[str, dict[str, str]] = {
     "en": {
         "money": "Rs {n}",
+        "cost_unknown": "fare not known",
         "best": "Best: {label}. {cost}, about {minutes} min, {walk_m} m of walking in total.",
         "on_time": "{pct}% chance to arrive by {deadline}.",
         "removed": "{label} was removed: {why}.",
@@ -49,6 +50,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
     },
     "hi": {
         "money": "₹{n}",
+        "cost_unknown": "किराया ज्ञात नहीं",
         "best": "सबसे अच्छा विकल्प: {label}। {cost}, लगभग {minutes} मिनट, कुल {walk_m} मीटर पैदल।",
         "on_time": "{deadline} तक पहुँचने की संभावना {pct}%।",
         "removed": "{label} हटाया गया: {why}।",
@@ -77,6 +79,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
     },
     "mr": {
         "money": "₹{n}",
+        "cost_unknown": "भाडे माहीत नाही",
         "best": "सर्वोत्तम पर्याय: {label}. {cost}, सुमारे {minutes} मिनिटे, एकूण {walk_m} मीटर चालणे.",
         "on_time": "{deadline} पर्यंत पोहोचण्याची शक्यता {pct}%.",
         "removed": "{label} वगळला: {why}.",

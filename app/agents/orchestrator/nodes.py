@@ -5,9 +5,9 @@
                                                                    (llm_parse_failed)
     conversation      PLACEHOLDER (week 4): always asks to use     the same question
                       the form (needs_clarification)               (llm_parse_failed)
-    route_planner     Agent 3 on OTP; no journey -> error no_route error routing_unavailable, or
-                                                                   the planner's own AppError
-                                                                   (e.g. outside_service_area)
+    route_planner     Agent 3 on OTP (400 ms, then one retry of     error routing_unavailable, or
+                      up to 1 s if that timed out: cold OTP);      the planner's own AppError
+                      no journey -> error no_route                 (e.g. outside_service_area)
     last_mile         Agent 4, accessibility tags first            journeys as planned, no first /
                                                                    last mile (last_mile_fallback)
     transit_scoring   Agent 5 phase 1: crowd + delay batches       none; finish_scoring asks for
@@ -25,6 +25,8 @@ next_bus_what_if and display are optional: skipped after the global deadline.
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -51,6 +53,8 @@ from app.schemas.journey import Journey
 from app.schemas.request import ParsedRequest, PlanRequest
 from app.schemas.response import ErrorBody
 from app.utils.i18n import t
+
+log = logging.getLogger(__name__)
 
 LAST_MILE_MODELS = ("lastmile", "fare")
 
@@ -136,9 +140,38 @@ async def _conversation_fallback(
 # --------------------------------------------------------------------------- route planner
 
 
+def route_planner_timeout(state: OrchestratorState, budgets: Budgets) -> float:
+    """The node's own limit covers the first attempt plus the retry (see _route_planner)."""
+    return budgets.route_planner_s + budgets.route_planner_retry_s
+
+
 async def _route_planner(state: OrchestratorState, deps: Deps) -> Update:
+    """Agent 3 under its 400 ms budget; one retry with a longer limit if that timed out.
+
+    The first request after OTP (re)starts is slow (cold caches). Instead of answering "routing
+    unavailable", the planner is asked once more with up to route_planner_retry_s, cut to what is
+    left before the global deadline. The timed-out first attempt keeps running in its thread; its
+    answer is dropped.
+    """
     parsed = require_parsed(state)
-    journeys = await asyncio.to_thread(route_planner.run, parsed, client=deps.otp)
+    budgets = deps.budgets
+    try:
+        journeys = await asyncio.wait_for(
+            asyncio.to_thread(route_planner.run, parsed, client=deps.otp),
+            budgets.route_planner_s,
+        )
+    except TimeoutError:
+        retry_s = min(budgets.route_planner_retry_s, state["deadline"] - time.perf_counter())
+        if retry_s <= 0:
+            raise
+        log.warning(
+            "route_planner: no answer in %.0f ms, retrying once with %.0f ms",
+            budgets.route_planner_s * 1000,
+            retry_s * 1000,
+        )
+        journeys = await asyncio.wait_for(
+            asyncio.to_thread(route_planner.run, parsed, client=deps.otp), retry_s
+        )
     if not journeys:
         return {
             "candidates": [],
@@ -321,7 +354,7 @@ NODES = {
         _conversation_fallback,
     ),
     "route_planner": guarded(
-        NodeSpec("route_planner", budget("route_planner_s"), None),
+        NodeSpec("route_planner", route_planner_timeout, None),
         _route_planner,
         _route_planner_fallback,
     ),

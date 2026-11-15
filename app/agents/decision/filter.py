@@ -9,8 +9,12 @@ A journey is removed when it breaks a limit the user really set (Agent 2 never i
                                                               deadline "on time" means nothing)
 
 Exactly at the limit passes. A journey breaking several limits is reported with the first one in
-the order above. For "nothing passes" every violation also gets a size, as a fraction of its
-limit so different limits can be added up: 20 % over budget = 0.20, 30 % over the walking limit
+the order above. A journey whose cost is unknown (a paid leg without any price) carries only the
+priced part in total_cost_inr: it fails max_cost_inr only when that known part already exceeds
+the budget; otherwise it stays and the ranking puts it after the journeys with a known cost.
+
+For "nothing passes" every violation also gets a size, as a fraction of its limit so different
+limits can be added up: 20 % over budget = 0.20, 30 % over the walking limit
 = 0.30, 6 points under the on-time target of 0.70 = 0.086, and lateness counts per hour
 (15 minutes late = 0.25).
 """

@@ -184,6 +184,29 @@ def test_inputs_follow_the_10_2_table() -> None:
 # --------------------------------------------------------------------------- outputs
 
 
+async def test_a_paid_leg_with_no_price_at_all_is_unknown_not_rs_0(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R1: the fare model answers 500 AND the fare stub crashes: cost unknown + fare_unknown."""
+
+    def broken_stub(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        raise RuntimeError("fare stub bug")
+
+    monkeypatch.setitem(STUBS, "fare", broken_stub)
+    warnings: list[str] = []
+    fake = FakeMl(status=500)
+    bus, bus_auto = await run(
+        [bus_journey(), BUS_AUTO], parsed_request("07:55"), models=remote_models(fake),
+        warnings=warnings,
+    )  # fmt: skip
+    assert "fare_unknown" in warnings
+    assert bus.cost_known is False and bus.metrics.cost_is_estimate is True
+    assert bus.metrics.total_cost_inr == 0.0  # no priced leg: nothing is invented
+    assert bus_auto.cost_known is False
+    assert bus_auto.metrics.total_cost_inr == 35.0  # only the priced auto mile
+    assert "fare" not in bus.model_versions
+
+
 async def test_every_journey_is_scored_in_order_with_its_versions_and_factors() -> None:
     scored = await run(ALL, parsed_request("07:55"), models=stub_models())
     assert [s.journey_id for s in scored] == [j.journey_id for j in ALL]

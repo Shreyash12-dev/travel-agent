@@ -16,9 +16,12 @@ from app.core.errors import AppError, NotFoundError, error_body, register_error_
 from app.core.logging import (
     RequestIdFilter,
     RequestIdMiddleware,
+    RoundCoordinatesFilter,
     bind_request_id,
     current_request_id,
     request_id_var,
+    round_coordinates,
+    setup_logging,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -90,6 +93,39 @@ def test_filter_adds_request_id_to_records() -> None:
     finally:
         request_id_var.reset(token)
     assert current_request_id() == "-"
+
+
+def test_coordinates_in_log_lines_are_rounded_to_3_decimals() -> None:
+    """R2 / section 13: the uvicorn access line of GET /v1/places/suggest, and other shapes."""
+    record = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        1,
+        '%s - "%s %s HTTP/%s" %d',
+        ("127.0.0.1:5000", "GET", "/v1/places/suggest?q=dagdu&lat=18.591312&lon=73.738901", "1.1",
+         200),
+        None,
+    )  # fmt: skip
+    assert RoundCoordinatesFilter().filter(record) is True
+    assert record.getMessage() == (
+        '127.0.0.1:5000 - "GET /v1/places/suggest?q=dagdu&lat=18.591&lon=73.739 HTTP/1.1" 200'
+    )
+    assert round_coordinates('origin {"lat": 18.59131, "lon": -73.73889}') == (
+        'origin {"lat": 18.591, "lon": -73.739}'
+    )
+    assert round_coordinates("latitude: 18.5913123 Longitude=73.7389001") == (
+        "latitude: 18.591 Longitude=73.739"
+    )
+    assert round_coordinates("lat=18.52&lon=73.85") == "lat=18.52&lon=73.85"  # already coarse
+    assert round_coordinates("latency_ms=1234 slack=18.1234") == "latency_ms=1234 slack=18.1234"
+
+
+def test_setup_logging_installs_both_filters_on_the_root_handler() -> None:
+    setup_logging("INFO")
+    handler = next(h for h in logging.getLogger().handlers if getattr(h, "_travel_agent", False))
+    assert {type(f) for f in handler.filters} == {RequestIdFilter, RoundCoordinatesFilter}
+    assert logging.getLogger("uvicorn.access").propagate is True  # the access log goes through it
 
 
 def test_middleware_sets_and_resets_request_id() -> None:

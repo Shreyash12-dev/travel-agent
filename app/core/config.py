@@ -17,12 +17,13 @@ class Settings(BaseSettings):
     # App
     app_name: str = "AI Multimodal Travel Decision Agent"
     app_version: str = "0.1.0"
+    app_env: str = "dev"  # dev | staging | prod: outside dev the secrets must be real
     log_level: str = "INFO"
     cors_origins: str = "http://localhost:3000,http://localhost:5173,http://localhost:8081"
     registry_path: str = "models_cache/registry.json"
 
     # ML serving
-    model_base_url: str = "http://localhost:9000"
+    model_base_url: str = "http://127.0.0.1:9000"  # not "localhost": IPv6 first costs ~300 ms
     model_timeout_ms: int = 300
     use_stub_crowd: bool = True
     use_stub_delay: bool = True
@@ -80,11 +81,33 @@ class Settings(BaseSettings):
     # Orchestrator latency budget (Backend Guide section 12): each node's timeout, in ms
     budget_conversation_ms: int = 600
     budget_route_planner_ms: int = 400
+    # one retry after a route-planner timeout (cold OTP), inside the global deadline (R3)
+    budget_route_planner_retry_ms: int = 1000
     budget_last_mile_scoring_ms: int = 500  # the parallel fork plus finishing the scores
     budget_next_bus_ms: int = 200
     budget_decision_ms: int = 300
     budget_display_ms: int = 200  # stop and route names from Postgres (O3)
     deadline_ms: int = 1800  # after this, optional work is skipped (section 8)
+
+    def startup_problems(self) -> list[str]:
+        """Why the app must not start (section 13): a default or short JWT_SECRET.
+
+        Allowed only for the local demo: DEMO_MODE=true and APP_ENV=dev. app/main.py refuses to
+        build the app when this list is not empty.
+        """
+        if self.demo_mode and self.app_env == "dev":
+            return []
+        problems: list[str] = []
+        if self.jwt_secret == "change-me":
+            problems.append(
+                "JWT_SECRET is the default 'change-me' (set a random secret of 32+ characters)"
+            )
+        elif len(self.jwt_secret) < 32:
+            problems.append(
+                f"JWT_SECRET has {len(self.jwt_secret)} characters; at least 32 characters are "
+                "needed"
+            )
+        return problems
 
     @property
     def cors_origins_list(self) -> list[str]:

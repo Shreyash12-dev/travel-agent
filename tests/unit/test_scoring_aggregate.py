@@ -159,15 +159,18 @@ def test_transit_leg_without_an_answer_falls_back_to_the_curve() -> None:
 
 def test_total_cost_adds_bus_fare_and_the_priced_auto_mile() -> None:
     outcomes = {"l2": LegOutcome(fare_inr=20, fare_is_estimate=False)}
-    assert agg.total_cost(WALK_BUS_AUTO, outcomes) == (55.0, True)  # 20 + 35, the auto estimates
-    assert agg.total_cost(WALK_BUS_WALK, outcomes) == (20.0, False)  # bus fare is exact
+    # 20 + 35, the auto mile is an estimate
+    assert agg.total_cost(WALK_BUS_AUTO, outcomes) == agg.Cost(55.0, True, True)
+    assert agg.total_cost(WALK_BUS_WALK, outcomes) == agg.Cost(20.0, False, True)  # exact
 
 
-def test_unknown_fare_is_not_invented_but_flagged() -> None:
-    assert agg.total_cost(WALK_BUS_WALK, {}) == (0.0, True)
+def test_a_paid_leg_without_any_price_makes_the_cost_unknown_never_rs_0() -> None:
+    """R1: the bus fare is missing (model and stub failed): known part 0, flagged unknown."""
+    assert agg.total_cost(WALK_BUS_WALK, {}) == agg.Cost(0.0, True, False)
+    # the auto mile is priced, the bus is not: the known part is the Rs 35 mile
+    assert agg.total_cost(WALK_BUS_AUTO, {}) == agg.Cost(35.0, True, False)
     assert agg.total_cost(CAB, {"l1": LegOutcome(fare_inr=310, fare_is_estimate=True)}) == (
-        310.0,
-        True,
+        agg.Cost(310.0, True, True)
     )
 
 

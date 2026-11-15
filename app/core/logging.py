@@ -3,17 +3,28 @@
 A contextvar holds the current request_id. RequestIdMiddleware sets it for every HTTP request
 (from the X-Request-ID header when the app sends one, else a fresh id), and RequestIdFilter copies
 it onto every log record, so each log line reads "... [req_ab12cd34ef56] app.x: message".
+
+Privacy (Backend Guide section 13): locations stay out of the logs. RoundCoordinatesFilter cuts
+every lat / lon value in a log line to 3 decimals (about 100 m), whichever logger wrote it; that
+includes uvicorn's access log, whose line carries the query string of GET /v1/places/suggest
+(?q=...&lat=18.591312&lon=73.738901 becomes lat=18.591&lon=73.739).
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from contextvars import ContextVar, Token
 from typing import Any
 
 REQUEST_ID_HEADER = "x-request-id"
 LOG_FORMAT = "%(asctime)s %(levelname)s [%(request_id)s] %(name)s: %(message)s"
+COORDINATE_DECIMALS = 3
+# lat=18.591312  "lat": 18.591312  latitude: 18.591312  lon=-73.7389  (4+ decimals only)
+_COORDINATE_RE = re.compile(
+    r"""(?i)\b(lat|lon|latitude|longitude)(["']?\s*[=:]\s*)(-?\d+\.\d{4,})"""
+)
 
 request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
 
@@ -37,6 +48,24 @@ class RequestIdFilter(logging.Filter):
         return True
 
 
+def round_coordinates(text: str, decimals: int = COORDINATE_DECIMALS) -> str:
+    """Every lat / lon value in `text` cut to `decimals` places."""
+    return _COORDINATE_RE.sub(
+        lambda m: f"{m.group(1)}{m.group(2)}{float(m.group(3)):.{decimals}f}", text
+    )
+
+
+class RoundCoordinatesFilter(logging.Filter):
+    """Rewrites the record's message so no log line keeps a precise location."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        rounded = round_coordinates(message)
+        if rounded != message:
+            record.msg, record.args = rounded, None
+        return True
+
+
 def setup_logging(level: str = "INFO") -> None:
     """Root logger with the request_id format. Safe to call more than once."""
     root = logging.getLogger()
@@ -45,6 +74,7 @@ def setup_logging(level: str = "INFO") -> None:
         handler = logging.StreamHandler()
         handler.setFormatter(logging.Formatter(LOG_FORMAT))
         handler.addFilter(RequestIdFilter())
+        handler.addFilter(RoundCoordinatesFilter())
         handler._travel_agent = True  # type: ignore[attr-defined]
         root.addHandler(handler)
     # uvicorn's own handlers lack the request_id field; let its records flow through ours.
