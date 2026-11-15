@@ -62,6 +62,14 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def get_clock() -> Callable[[], datetime]:
+    """The server clock as a dependency, so tests can freeze it (POST /v1/plan checks `now`)."""
+    return utc_now
+
+
+ClockDep = Annotated[Callable[[], datetime], Depends(get_clock)]
+
+
 class RateLimiter:
     """Fixed window per user: key rate:{user_id}:{minute}, INCR + 60 s expiry.
 

@@ -73,6 +73,27 @@ phone number.
   `request_id`. `status: error` carries `error.code` and `error.message`; show Retry with the same
   `request_id`.
 
+## Exact shape of the /v1/plan responses (updated 2026-11-15, when the endpoint went live)
+
+The three `plan_response_*.json` files are now byte-for-byte the shape the real endpoint sends
+(a test keeps it that way):
+
+- **Every field is present; unused ones are `null`.** `error` and `clarification_question` appear
+  in every response (null unless the status needs them); on walk legs `route_id`, `trip_id`,
+  `stop_id`, `stop_sequence`, `stops_total`, `route_short_name` are `null`, and so on. Treat
+  `null` and "missing" the same.
+- Whole numbers of minutes and rupees come as `45.0`, `0.0` (JSON numbers either way).
+- New optional fields, already in the contract: `accessibility.is_known` (false = no map data for
+  that walk, so `step_free` is a cautious default) and, on walk miles, `availability_prob: null`
+  and `is_estimate: false`.
+- Warning codes can also be `last_mile_fallback`, `transit_scoring_fallback`, `scoring_fallback`,
+  `next_bus_fallback`, `decision_fallback`, `display_fallback` (a step used its fallback): show
+  the generic banner.
+- Retry rules: the same `request_id` after `status: ok` returns the stored answer (nothing is
+  recomputed); after `error` or `clarify` the request runs again. Another user's `request_id`
+  gives HTTP 409 `conflict`; a device clock more than 5 minutes off gives HTTP 400
+  `clock_skew`.
+
 ## Other folders
 
 - `parsed_request.json`, `journey.json`, `journey_with_last_mile.json`, `scored_journey.json`,

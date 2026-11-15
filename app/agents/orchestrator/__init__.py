@@ -2,7 +2,7 @@
 
 from app.agents.orchestrator import _compat  # noqa: F401  - first: lets langgraph import here
 from app.agents.orchestrator.deps import Deps, open_deps
-from app.agents.orchestrator.graph import build_graph, run
+from app.agents.orchestrator.graph import Outcome, build_graph, execute, run
 from app.agents.orchestrator.timing import Budgets
 
-__all__ = ["Budgets", "Deps", "build_graph", "open_deps", "run"]
+__all__ = ["Budgets", "Deps", "Outcome", "build_graph", "execute", "open_deps", "run"]

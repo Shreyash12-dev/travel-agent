@@ -136,6 +136,17 @@ class ModelClient:
         view._use_stub = dict.fromkeys(self._use_stub, True)
         return view
 
+    def for_request(self) -> ModelClient:
+        """A view for one request: same settings and HTTP pool, its own empty `calls` log.
+
+        The API keeps one ModelClient for the app's lifetime (building one costs ~0.3 s of TLS
+        setup) and gives every /v1/plan request a view, whose calls become model_call_log rows.
+        Close only the original client.
+        """
+        view = copy.copy(self)
+        view.calls = []
+        return view
+
     def predict(self, model: str, items: Items) -> ModelResult:
         if model not in MODEL_NAMES:
             raise ValueError(f"unknown model {model!r}; expected one of {MODEL_NAMES}")

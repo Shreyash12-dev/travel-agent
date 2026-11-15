@@ -83,7 +83,7 @@ class Settings(BaseSettings):
     budget_last_mile_scoring_ms: int = 500  # the parallel fork plus finishing the scores
     budget_next_bus_ms: int = 200
     budget_decision_ms: int = 300
-    budget_display_ms: int = 100  # stop and route names from Postgres (O3)
+    budget_display_ms: int = 200  # stop and route names from Postgres (O3)
     deadline_ms: int = 1800  # after this, optional work is skipped (section 8)
 
     @property

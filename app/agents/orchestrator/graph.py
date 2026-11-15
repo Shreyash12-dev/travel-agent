@@ -9,6 +9,7 @@
       -> finish_scoring -> next_bus_what_if -> decision -> display -> END
 
     response = await run(plan_request, deps=...)          # FinalResponse
+    outcome = await execute(plan_request, deps=...)       # + parsed, journeys, timings
 
 Every node is wrapped by timing.guarded (own timeout, fallback, warning code, timings[name]);
 next_bus_what_if and display are optional and skipped after the 1.8 s global deadline. The graph
@@ -21,6 +22,7 @@ from __future__ import annotations
 import logging
 import time
 from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass, field
 from functools import cache
 from typing import Any
 
@@ -28,12 +30,13 @@ from typing import Any
 from langgraph.graph import END, START, StateGraph
 
 from app.agents.orchestrator.deps import Deps, open_deps
-from app.agents.orchestrator.nodes import NODES
+from app.agents.orchestrator.nodes import NODES, door_to_door
 from app.agents.orchestrator.response import build_response
 from app.agents.orchestrator.state import OrchestratorState, initial_state
 from app.agents.orchestrator.timing import ms_since
 from app.core.logging import bind_request_id, request_id_var
-from app.schemas.request import PlanRequest
+from app.schemas.journey import Journey
+from app.schemas.request import ParsedRequest, PlanRequest
 from app.schemas.response import ErrorBody, FinalResponse
 
 log = logging.getLogger(__name__)
@@ -80,14 +83,18 @@ def compiled_graph() -> Any:
     return build_graph()
 
 
-async def run(
-    request: PlanRequest, *, deps: Deps | None = None, timings: dict[str, int] | None = None
-) -> FinalResponse:
-    """Run the graph for one request. Never raises: a crash becomes status error.
+@dataclass
+class Outcome:
+    """Everything the API stores about one run (execute); run() returns only the response."""
 
-    `timings`, when given, receives the milliseconds of every node that ran (not part of the
-    response contract; for logs and scripts).
-    """
+    response: FinalResponse
+    parsed: ParsedRequest | None = None
+    journeys: list[Journey] = field(default_factory=list)  # door to door, display fields filled
+    timings: dict[str, int] = field(default_factory=dict)  # node -> ms
+
+
+async def execute(request: PlanRequest, *, deps: Deps | None = None) -> Outcome:
+    """Run the graph for one request. Never raises: a crash becomes status error."""
     started = time.perf_counter()
     token = bind_request_id(request.request_id)
     try:
@@ -98,8 +105,6 @@ async def run(
                 state0, config={"configurable": {"deps": d}}
             )
         response = build_response(final, ms_since(started))
-        if timings is not None:
-            timings.update(final["timings"])
         log.info(
             "orchestrator status=%s latency_ms=%d timings=%s warnings=%s",
             response.status,
@@ -107,15 +112,30 @@ async def run(
             final["timings"],
             final["warnings"],
         )
-        return response
+        return Outcome(response, final["parsed"], door_to_door(final), dict(final["timings"]))
     except Exception:  # noqa: BLE001 - the API always answers in the response format
         log.exception("orchestrator crashed")
-        return FinalResponse(
+        crashed = FinalResponse(
             request_id=request.request_id,
             language=request.language_hint or "en",
             status="error",
             error=ErrorBody(code="internal_error", message="Something went wrong. Please retry."),
             latency_ms=ms_since(started),
         )
+        return Outcome(crashed)
     finally:
         request_id_var.reset(token)
+
+
+async def run(
+    request: PlanRequest, *, deps: Deps | None = None, timings: dict[str, int] | None = None
+) -> FinalResponse:
+    """execute() returning only the response.
+
+    `timings`, when given, receives the milliseconds of every node that ran (not part of the
+    response contract; for logs and scripts).
+    """
+    outcome = await execute(request, deps=deps)
+    if timings is not None:
+        timings.update(outcome.timings)
+    return outcome.response

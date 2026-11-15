@@ -11,12 +11,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api import (
     routes_admin,
     routes_auth,
+    routes_chat,
     routes_feedback,
     routes_places,
     routes_user,
     routes_voice,
 )
 from app.clients.geocoder_client import GeocoderClient
+from app.clients.model_client import ModelClient
+from app.clients.routing_client import RoutingClient
 from app.core.config import Settings, get_settings
 from app.core.errors import register_error_handlers
 from app.core.logging import RequestIdMiddleware, setup_logging
@@ -36,9 +39,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.redis = cache.make_redis(cfg.redis_url)
         # the outside geocoder exists only when switched on (GEOCODER_ENABLED, off by default)
         app.state.geocoder = GeocoderClient(settings=cfg) if cfg.geocoder_enabled else None
+        # OTP and ML clients live as long as the app (connection pools; POST /v1/plan)
+        app.state.otp = RoutingClient(settings=cfg)
+        app.state.models = ModelClient(settings=cfg)
         try:
             yield
         finally:
+            app.state.otp.close()
+            app.state.models.close()
             await app.state.engine.dispose()
             await app.state.redis.aclose()
             if app.state.geocoder is not None:
@@ -69,6 +77,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(routes_admin.router)
     app.include_router(routes_feedback.router)
     app.include_router(routes_auth.router)
+    app.include_router(routes_chat.router)
     app.include_router(routes_user.router)
     app.include_router(routes_places.router)
     app.include_router(routes_voice.router)

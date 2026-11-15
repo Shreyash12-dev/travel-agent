@@ -7,7 +7,8 @@ Budget (section 12, configurable in .env):
                                         the slower branch left (at least MIN_STEP_S)
     next-bus and what-if        200 ms
     decision and explanation    300 ms
-    display fields (O3)         100 ms  (not in the table: one small Postgres read)
+    display fields (O3)         200 ms  (not in the table: two small Postgres reads; measured
+                                        40-100 ms locally, so 100 ms fired on normal requests)
     global deadline            1800 ms  after it, optional nodes are skipped
 
 Every node runs through guarded():
@@ -71,7 +72,7 @@ class Budgets:
     last_mile_scoring_s: float = 0.5
     next_bus_s: float = 0.2
     decision_s: float = 0.3
-    display_s: float = 0.1
+    display_s: float = 0.2
     deadline_s: float = 1.8
 
     @classmethod

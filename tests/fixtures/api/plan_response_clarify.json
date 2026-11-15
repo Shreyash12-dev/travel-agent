@@ -11,5 +11,6 @@
   "audio_url": null,
   "warnings": [],
   "latency_ms": 640,
-  "clarification_question": "Where are you starting from? Share your location or type a place."
+  "clarification_question": "Where are you starting from? Share your location or type a place.",
+  "error": null
 }

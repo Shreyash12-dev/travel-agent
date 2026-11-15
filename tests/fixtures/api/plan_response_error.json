@@ -13,6 +13,7 @@
     "traffic_unavailable"
   ],
   "latency_ms": 2104,
+  "clarification_question": null,
   "error": {
     "code": "routing_unavailable",
     "message": "The route planner is not responding. Please retry in a moment."

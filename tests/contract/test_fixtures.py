@@ -154,3 +154,14 @@ def test_config_fixture_equals_live_default_config() -> None:
     with TestClient(create_app(Settings(_env_file=None))) as client:
         live = client.get("/v1/config").json()
     assert live == load("config")
+
+
+@pytest.mark.parametrize(
+    "name", ["plan_response_ok", "plan_response_clarify", "plan_response_error"]
+)
+def test_plan_response_fixtures_have_exactly_the_api_shape(name: str) -> None:
+    """POST /v1/plan sends FinalResponse dumped by alias WITH nulls; the fixtures must match key
+    for key, so the frontend mock server never drifts from the real API. Regenerate with:
+    FinalResponse.model_validate(f).model_dump(mode="json", by_alias=True)."""
+    data = load(name)
+    assert data == FinalResponse.model_validate(data).model_dump(mode="json", by_alias=True)
