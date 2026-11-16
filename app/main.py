@@ -60,6 +60,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.llm = _llm(cfg)
         # One query in the background so the first user does not pay OTP's cold start (R3)
         app.state.otp_warm_up = asyncio.create_task(app.state.otp.warm_up())
+        # Open the DB pool before serving (fast, hard deadline): the first request's agents
+        # must not spend their budgets connecting to Postgres
+        await db.warm_up(app.state.engine)
         try:
             yield
         finally:

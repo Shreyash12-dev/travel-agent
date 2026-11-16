@@ -7,7 +7,9 @@ conservative on purpose: the app must never call a walk step-free without eviden
 
 How it works once tags are loaded
 - load_accessibility() runs ONE query for all walk segments of the request: for each segment
-  (straight line start -> end), the tags of every way within NEAR_M metres.
+  (straight line start -> end), the tags of every way within NEAR_M metres. The GiST index on
+  geom narrows the ways first (bounding boxes), the exact metre test runs only on those. While
+  the table is empty (today) the query is skipped altogether.
 - classify() turns those tags into the two fields with plain rules:
     step_free false if any way is steps (highway=steps), has a raised kerb, step_count > 0,
               or wheelchair=no; true otherwise.
@@ -97,24 +99,38 @@ def classify(ways: Sequence[Mapping[str, str]]) -> Accessibility:
 
 # --------------------------------------------------------------------------- PostGIS
 
+# Index pre-filter margin in degrees. ST_DWithin on geography (metres) cannot use the GiST index
+# on the geometry column, so the join first keeps only ways whose bounding box touches the walk
+# line's box grown by NEAR_DEG (`&&` uses ix_osm_walkways_geom), then applies the exact metre
+# test. 1 degree of longitude is >= 80 km up to latitude 44, so NEAR_M / 80 km always covers
+# NEAR_M (India is 8-37 N). Without the pre-filter the planner costs a full nested-loop scan at
+# ~1e6, past Postgres's JIT thresholds: 100-550 ms of LLVM compiling on an EMPTY table.
+NEAR_DEG = NEAR_M / 80_000.0
+
 _QUERY = text(
     f"""
+    WITH s AS (
+      SELECT key,
+             ST_SetSRID(ST_MakeLine(ST_MakePoint(lon1, lat1), ST_MakePoint(lon2, lat2)), 4326)
+               AS line
+      FROM jsonb_to_recordset(:segments) AS r(key text, lon1 float8, lat1 float8,
+                                              lon2 float8, lat2 float8)
+    )
     SELECT s.key, w.tags
-    FROM jsonb_to_recordset(:segments) AS s(key text, lon1 float8, lat1 float8,
-                                            lon2 float8, lat2 float8)
+    FROM s
     JOIN {TABLE} AS w
-      ON ST_DWithin(
-           w.geom::geography,
-           ST_SetSRID(ST_MakeLine(ST_MakePoint(s.lon1, s.lat1),
-                                  ST_MakePoint(s.lon2, s.lat2)), 4326)::geography,
-           :near_m)
+      ON w.geom && ST_Expand(s.line, :near_deg)
+     AND ST_DWithin(w.geom::geography, s.line::geography, :near_m)
     """
 ).bindparams(bindparam("segments", type_=JSONB))
 
 
 async def tags_loaded(session: AsyncSession) -> bool:
-    found = await session.scalar(text("SELECT to_regclass(:t) IS NOT NULL"), {"t": TABLE})
-    return bool(found)
+    """True when the table exists AND holds at least one way (empty = nothing to look up)."""
+    exists = await session.scalar(text("SELECT to_regclass(:t) IS NOT NULL"), {"t": TABLE})
+    if not exists:
+        return False
+    return bool(await session.scalar(text(f"SELECT EXISTS (SELECT 1 FROM {TABLE})")))
 
 
 async def load_accessibility(
@@ -128,7 +144,9 @@ async def load_accessibility(
         {"key": k, "lon1": a.lon, "lat1": a.lat, "lon2": b.lon, "lat2": b.lat}
         for k, (a, b) in unique.items()
     ]
-    rows = await session.execute(_QUERY, {"segments": payload, "near_m": NEAR_M})
+    rows = await session.execute(
+        _QUERY, {"segments": payload, "near_m": NEAR_M, "near_deg": NEAR_DEG}
+    )
     ways: dict[str, list[dict[str, Any]]] = {k: [] for k in unique}
     for key, tags in rows:
         ways[key].append({str(k): str(v) for k, v in (tags or {}).items()})
