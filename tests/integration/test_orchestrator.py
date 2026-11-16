@@ -154,7 +154,21 @@ async def test_form_request_runs_every_agent_and_returns_ranked_journeys() -> No
         response.warnings
     )
     assert not any(w.endswith("_fallback") for w in response.warnings)
-    assert response.next_bus_advice is None and response.what_if == []  # week 4 placeholder
+    # Agent 6: advice on the plan's next buses (timetable only), what-if rows, no deadline
+    advice = response.next_bus_advice
+    assert advice is not None and advice.reason_code == "estimate_from_schedule"
+    assert advice.buses[0].trip_id == next(
+        leg.trip_id for leg in response.recommendations[0].journey.legs if leg.trip_id
+    )
+    assert all(b.route_short_name == "125" for b in advice.buses)
+    assert "live_bus_missing" in response.warnings
+    assert [w.label for w in response.what_if] == [
+        "Leave now",
+        "Leave +20 min",
+        "Peak",
+        "After peak",
+    ]
+    assert response.latest_safe_departure is None  # only with arrive_by
     assert response.latency_ms >= 0
     assert_contract(response)
 
@@ -166,9 +180,10 @@ async def test_form_request_runs_every_agent_and_returns_ranked_journeys() -> No
     assert boarding.from_.stop_name == "Hinjewadi Ph 1 (stops table)"
     assert boarding.route_short_name == "125"
     assert bus.polyline
-    # each model batch went out once: transit scoring's crowd/delay answers were reused
+    # one batch per model for scoring (transit scoring's crowd/delay answers were reused) and
+    # one more per model for Agent 6 (all its next buses and what-if times together)
     calls = [c.model for c in models.calls]
-    assert calls.count("crowd") == 1 and calls.count("delay") == 1
+    assert calls.count("crowd") == 2 and calls.count("delay") == 2
 
 
 async def test_stop_names_follow_the_language() -> None:
@@ -320,7 +335,7 @@ async def test_scoring_failure_falls_back_to_the_stubs(monkeypatch: pytest.Monke
     assert response.status == "ok" and response.recommendations
     assert "scoring_fallback" in response.warnings
     assert "crowd_is_estimate" in response.warnings  # the fallback scored with the stubs
-    assert len(calls) == 2
+    assert len(calls) == 3  # finish_scoring, its fallback, then Agent 6 (next bus, what-if)
 
 
 async def test_a_slow_node_times_out_and_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -4,14 +4,38 @@
 - status error: no candidate journey at all (OTP down, no route, outside the service area).
 - status ok: everything else, also when steps fell back (their warning codes say so) and when
   nothing passed the filters (the closest options are ranked).
+
+next_bus_advice gets route_short_name per bus here (O3 display field): the display node, which
+looks the names up, runs after Agent 6.
 """
 
 from __future__ import annotations
 
 from app.agents.orchestrator.nodes import door_to_door, language_of
 from app.agents.orchestrator.state import OrchestratorState
-from app.schemas.response import ErrorBody, FinalResponse, Recommendation
+from app.schemas.journey import Journey
+from app.schemas.response import ErrorBody, FinalResponse, NextBusAdvice, Recommendation
 from app.utils.i18n import t
+
+
+def with_route_names(advice: NextBusAdvice | None, journeys: list[Journey]) -> NextBusAdvice | None:
+    """Copy the boarding leg's route_short_name onto every bus of the advice that lacks one."""
+    if advice is None:
+        return None
+    names: dict[str, str] = {}
+    for journey in journeys:
+        board = next((leg for leg in journey.legs if leg.trip_id), None)
+        if board is None or not board.route_short_name:
+            continue
+        for trip_id in [board.trip_id, *(nd.trip_id for nd in journey.next_departures)]:
+            if trip_id:
+                names.setdefault(trip_id, board.route_short_name)
+    buses = [
+        bus if bus.route_short_name or bus.trip_id not in names
+        else bus.model_copy(update={"route_short_name": names[bus.trip_id]})
+        for bus in advice.buses
+    ]  # fmt: skip
+    return advice.model_copy(update={"buses": buses})
 
 
 def build_response(state: OrchestratorState, latency_ms: int) -> FinalResponse:
@@ -61,8 +85,9 @@ def build_response(state: OrchestratorState, latency_ms: int) -> FinalResponse:
         status="ok",
         recommendations=recommendations,
         removed=result.removed if result is not None else [],
-        next_bus_advice=state["next_bus"],
+        next_bus_advice=with_route_names(state["next_bus"], list(journeys.values())),
         what_if=state["what_if"],
+        latest_safe_departure=state["latest_safe_departure"],
         explanation_text=result.explanation_text if result is not None else None,
         **common,
     )

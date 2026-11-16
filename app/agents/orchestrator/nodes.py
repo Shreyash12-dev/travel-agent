@@ -14,7 +14,8 @@
                                                                    them (transit_scoring_fallback)
     finish_scoring    Agent 5: the other batches, reusing phase 1  every model from its stub, no
                                                                    database (scoring_fallback)
-    next_bus_what_if  PLACEHOLDER (week 4): passes through         nothing (next_bus_fallback)
+    next_bus_what_if  Agent 6: next-bus rule on the plan's next    nothing: no advice, no what-if
+                      trips, what-if times, latest safe departure  (next_bus_fallback)
     decision          Agent 7: filter, Pareto, rank, explain       Agent 7 with the rank stub
                                                                    (decision_fallback)
     display           O3 fields from stops / routes + polyline     polyline only (display_fallback)
@@ -32,7 +33,7 @@ from contextlib import asynccontextmanager
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents import decision, last_mile, route_planner, scoring
+from app.agents import decision, last_mile, next_bus_whatif, route_planner, scoring
 from app.agents.last_mile.accessibility import load_accessibility
 from app.agents.last_mile.walking import walk_segments
 from app.agents.orchestrator.deps import Deps
@@ -281,14 +282,28 @@ async def _finish_scoring_fallback(
 
 
 async def _next_bus_what_if(state: OrchestratorState, deps: Deps) -> Update:
-    # PLACEHOLDER until Agent 6 (week 4): passes the state through unchanged.
-    return {"next_bus": None, "what_if": []}
+    """Agent 6 on the scored journeys; reuses transit scoring's database context and answers."""
+    result = await next_bus_whatif.run(
+        state["scored"],
+        door_to_door(state),
+        require_parsed(state),
+        models=deps.models,
+        settings=deps.settings,
+        transit=state["transit_scores"],
+    )
+    return {
+        "next_bus": result.next_bus_advice,
+        "what_if": result.what_if,
+        "latest_safe_departure": result.latest_safe_departure,
+        "next_bus_rule": result.rule_code,
+        "warnings": result.warnings,
+    }
 
 
 async def _next_bus_fallback(
     state: OrchestratorState, deps: Deps, exc: BaseException | None
 ) -> Update:
-    return {"next_bus": None, "what_if": []}
+    return {"next_bus": None, "what_if": [], "latest_safe_departure": None, "next_bus_rule": None}
 
 
 # --------------------------------------------------------------------------- decision

@@ -5,13 +5,18 @@ Each node returns only the keys it changes; LangGraph merges them into the state
 them in the same step: warnings are appended without repeats, timings are merged.
 
 Keys from the guide: request, parsed, candidates, enriched, scored, next_bus, what_if, decision,
-warnings, timings, deadline. Two more carry results between steps:
-    transit_scores  the transit-scoring branch's crowd/delay answers, used by finish_scoring
-    error           set when no candidate journey exists at all (status error)
+warnings, timings, deadline. Four more carry results between steps:
+    transit_scores         the transit-scoring branch's crowd/delay answers and database context,
+                           used by finish_scoring and next_bus_what_if
+    latest_safe_departure  Agent 6's latest departure that still meets min_p_on_time
+    next_bus_rule          the next-bus rule's own reason code (not in the response: there
+                           reason_code says estimate_from_schedule while no live data exists)
+    error                  set when no candidate journey exists at all (status error)
 """
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, TypedDict
 
 from app.agents.decision import DecisionResult
@@ -45,6 +50,8 @@ class OrchestratorState(TypedDict):
     scored: list[ScoredJourney]
     next_bus: NextBusAdvice | None
     what_if: list[WhatIfOption]
+    latest_safe_departure: datetime | None
+    next_bus_rule: str | None
     decision: DecisionResult | None
     warnings: Annotated[list[str], add_warnings]
     timings: Annotated[dict[str, int], merge_timings]
@@ -62,6 +69,8 @@ def initial_state(request: PlanRequest, deadline: float) -> OrchestratorState:
         scored=[],
         next_bus=None,
         what_if=[],
+        latest_safe_departure=None,
+        next_bus_rule=None,
         decision=None,
         warnings=[],
         timings={},

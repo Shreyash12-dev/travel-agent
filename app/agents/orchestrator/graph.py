@@ -91,6 +91,7 @@ class Outcome:
     parsed: ParsedRequest | None = None
     journeys: list[Journey] = field(default_factory=list)  # door to door, display fields filled
     timings: dict[str, int] = field(default_factory=dict)  # node -> ms
+    next_bus_rule: str | None = None  # the rule's own reason (next_bus_rule.RULE_CODES)
 
 
 async def execute(request: PlanRequest, *, deps: Deps | None = None) -> Outcome:
@@ -112,7 +113,13 @@ async def execute(request: PlanRequest, *, deps: Deps | None = None) -> Outcome:
             final["timings"],
             final["warnings"],
         )
-        return Outcome(response, final["parsed"], door_to_door(final), dict(final["timings"]))
+        return Outcome(
+            response,
+            final["parsed"],
+            door_to_door(final),
+            dict(final["timings"]),
+            final["next_bus_rule"],
+        )
     except Exception:  # noqa: BLE001 - the API always answers in the response format
         log.exception("orchestrator crashed")
         crashed = FinalResponse(

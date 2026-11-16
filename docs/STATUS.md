@@ -39,7 +39,7 @@ Audit of the code against **Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md
 | app/agents/route_planner/otp_client.py | Partial | Is `app/clients/routing_client.py` (follows the "outside calls in clients/" rule) |
 | app/agents/last_mile/ agent, walking, accessibility | Done | |
 | app/agents/scoring/ agent, aggregate | Done | Plus inputs.py, context.py |
-| app/agents/next_bus_whatif/ agent, next_bus_rule, whatif, peak_hours | Later (wk 4) | Only `__init__.py` |
+| app/agents/next_bus_whatif/ agent, next_bus_rule, whatif, peak_hours | Done (2026-11-16) | Plus departures.py (later trips as journeys, gaps from the departure list) |
 | app/agents/decision/ agent, filter, pareto, ranker, explain, prompts/ | Done | prompts/ empty (no LLM yet) |
 | app/agents/booking/ agent, ticket | Later (wk 5) | Only `__init__.py` |
 | app/agents/monitoring/ feedback_store.py | Done | |
@@ -179,7 +179,7 @@ All 26 guide keys are in both places with the same defaults (MODEL_BASE_URL now 
 | 3. Route planner | Done | |
 | 4. Parallel fork: Last-mile ‖ transit scoring (crowd + delay) | Done | Answers reused by finish_scoring (tested: one crowd call per request) |
 | 5. Finish scoring (fare, eta, safety, aggregate) | Done | |
-| 6. Next-bus and What-If | Later (wk 4) | Placeholder node passes through |
+| 6. Next-bus and What-If | Done (2026-11-16) | Agent 6 node; fills next_bus_advice, what_if, latest_safe_departure |
 | 7. Decision and explanation | Done | Template text (no LLM yet) |
 | 8. Display fields, response, persist | Done | Persisting is synchronous in the route, not asynchronous |
 | Node wrapper: own timeout, catch, fallback, warning, timings | Done | `orchestrator/timing.py guarded()` |
@@ -230,7 +230,7 @@ All 26 guide keys are in both places with the same defaults (MODEL_BASE_URL now 
 
 **Agent 5 Scoring: Done** – one batch per model; stub on failure or timeout; never drops a journey; 10.2 inputs (weather always null, holidays empty); split into transit and finish phases for the parallel fork.
 
-**Agent 6 Next-bus and What-If: Later (wk 4)** – all 7 steps not started. Ready: next_departures from Agent 3, CROWD_WEIGHT_THRESHOLD and MAX_EXTRA_WAIT_MIN settings, NextBusAdvice/WhatIfOption schemas, Pune peak windows in `stubs/_base.py` (no per-city peak_hours.py).
+**Agent 6 Next-bus and What-If: Done (2026-11-16)** – all 7 steps. Top journeys are ordered with the Decision agent's own filter/Pareto/score (Agent 6 runs before Agent 7). The plan's next 3–4 trips, the what-if times (+20, peak, after peak) and the latest-safe steps are scored together, one batch per model. Rule in next_bus_rule.py with a reason code per failed condition; without live positions reason_code is estimate_from_schedule and live_bus_missing is added (live_arrivals hook ready for GTFS-Realtime). Peak windows per city in peak_hours.py (Mumbai and Nashik are assumptions to confirm with the ML person). Approximation: what-if and latest-safe move the journey in time without asking OTP again.
 
 **Agent 7 Decision and explanation: Partial**
 
@@ -275,7 +275,7 @@ All 26 guide keys are in both places with the same defaults (MODEL_BASE_URL now 
 | Model | Status | Note |
 |---|---|---|
 | crowd (Agent 5) | Done | Headway gaps, bus_type, holidays from DB; live_delay 0; weather null |
-| crowd (Agent 6, next trips) | Later (wk 4) | |
+| crowd (Agent 6, next trips) | Done (2026-11-16) | One batch with the what-if items |
 | delay | Done | |
 | eta | Partial | api_eta_min always null (no traffic client), so traffic_unavailable is always set |
 | safety | Done | Stops plus 2-point polylines for walk/road legs (no real geometry) |
@@ -313,7 +313,7 @@ All 26 guide keys are in both places with the same defaults (MODEL_BASE_URL now 
 | Conversation | 600 ms | 600 ms | Done (skipped for form) |
 | Route planner | 400 ms | 400 ms | Done (cold OTP misses it: R3) |
 | Last-mile + scoring | 500 ms | 500 ms shared by fork and finish | Done |
-| Next-bus and What-if | 200 ms | 200 ms | Done (placeholder) |
+| Next-bus and What-if | 200 ms | 200 ms | Done (~8 ms on stubs) |
 | Decision and explanation | 300 ms | 300 ms | Done |
 | Total under 2 s | 2 s | deadline 1.8 s | Done: e2e (stubs) about 0.2 s; real OTP 0.75–0.93 s |
 
@@ -332,7 +332,7 @@ All 26 guide keys are in both places with the same defaults (MODEL_BASE_URL now 
 | LLM parse fails → clarify or sliders, llm_parse_failed | Partial | Wired to the placeholder; real LLM wk 4 |
 | LLM explanation fails / numbers mismatch → template | Partial | Template is always used; check comes with the LLM (wk 5) |
 | No routes pass → closest options + failed limit | Done | |
-| Live bus missing → headways, live_bus_missing | Later (wk 4) | |
+| Live bus missing → headways, live_bus_missing | Done (2026-11-16) | Timetable departures + gaps from the departure list; reason_code estimate_from_schedule |
 | OTP down → status error with retry message | Done | Verified with OTP stopped |
 
 ## Section 13 – Security and privacy
@@ -356,7 +356,7 @@ All 26 guide keys are in both places with the same defaults (MODEL_BASE_URL now 
 
 | Level | Status | What exists |
 |---|---|---|
-| Unit | Done | 330 tests: filter, Pareto, normalisation, score, aggregate rules, sunset, schemas, stubs, route planner, last-mile, orchestrator wrapper. Next-bus rule later (wk 4) |
+| Unit | Done | 330 tests: filter, Pareto, normalisation, score, aggregate rules, sunset, schemas, stubs, route planner, last-mile, orchestrator wrapper. Next-bus rule, what-if offsets, peak windows and latest safe departure added 2026-11-16 |
 | Contract | Done | 122 tests: stubs vs contracts/models, agent schemas current, fixtures vs schemas, plan fixtures equal the API shape |
 | Integration | Done | 90 tests: agent chains with stubs, orchestrator graph, /v1/plan, auth, places, feedback, real OTP |
 | Language (ML evaluation set) | Later (wk 4–5) | Needs the Conversation agent and the ML person's set |
@@ -388,7 +388,7 @@ All 26 guide keys are in both places with the same defaults (MODEL_BASE_URL now 
 | Database migrations, seed and GTFS load working | Done | Migrations 0001–0003, `scripts/seed_db.py`, GTFS and headway loaders |
 | Orchestrator runs end to end on stubs | Done | |
 | Filter, Pareto and ranking covered by unit tests | Done | |
-| Next-bus rule and What-If outputs working | Later (wk 4) | |
+| Next-bus rule and What-If outputs working | Done (2026-11-16) | |
 | Explanation numbers verified against facts in en, hi, mr | Partial | Template only |
 | Feedback endpoint live; nightly export tested | Partial | Endpoint live; export later |
 | Auth, rate limit and demo booking with the Demo label | Partial | Booking later (wk 5) |
