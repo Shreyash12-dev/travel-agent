@@ -83,6 +83,20 @@ class UserPreferences(Base):
     )
 
 
+class DeviceToken(Base):
+    """The user's phone for FCM push (Agent 9 alerts). One device per user; replaced on login."""
+
+    __tablename__ = "device_tokens"
+
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    token: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=_now(), onupdate=_now(), nullable=False
+    )
+
+
 # --------------------------------------------------------------------------- plans and bookings
 
 
@@ -128,6 +142,9 @@ class Booking(TimestampMixin, Base):
     qr_payload: Mapped[str] = mapped_column(Text, nullable=False)
     valid_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     valid_to: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # the booked Journey (display fields included), copied from plan_results, which expire after
+    # 24 h: trip history and GET /v1/bookings/{id} still show it later (migration 0004)
+    journey: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
     __table_args__ = (Index("ix_bookings_user_created", "user_id", "created_at"),)
 

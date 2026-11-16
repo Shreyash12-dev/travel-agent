@@ -10,9 +10,14 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.agents.conversation.asr import make_asr
+from app.agents.conversation.translate import make_translator
+from app.agents.conversation.tts import make_tts
 from app.api import (
     routes_admin,
+    routes_alerts,
     routes_auth,
+    routes_booking,
     routes_chat,
     routes_feedback,
     routes_places,
@@ -22,11 +27,12 @@ from app.api import (
 from app.clients.geocoder_client import GeocoderClient
 from app.clients.llm_client import LLMClient, make_llm_client
 from app.clients.model_client import ModelClient
+from app.clients.push_client import make_pusher
 from app.clients.routing_client import RoutingClient
 from app.core.config import Settings, get_settings
 from app.core.errors import register_error_handlers
 from app.core.logging import RequestIdMiddleware, setup_logging
-from app.data import cache, db
+from app.data import cache, db, voice_store
 
 
 def _llm(cfg: Settings) -> LLMClient | None:
@@ -58,8 +64,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.otp = RoutingClient(settings=cfg)
         app.state.models = ModelClient(settings=cfg)
         app.state.llm = _llm(cfg)
+        # language services: ASR_URL / TRANSLATE_URL / TTS_URL when set, else Gemini and gTTS
+        app.state.asr = make_asr(cfg, app.state.llm)
+        app.state.translator = make_translator(cfg, app.state.llm)
+        app.state.tts = make_tts(cfg)
+        app.state.pusher = make_pusher(cfg)  # None while FCM_ENABLED=false (the default)
         # One query in the background so the first user does not pay OTP's cold start (R3)
         app.state.otp_warm_up = asyncio.create_task(app.state.otp.warm_up())
+        # voice uploads and spoken replies are deleted after 24 h (section 13); no worker needed
+        app.state.voice_cleanup = asyncio.create_task(voice_store.cleanup_forever(cfg))
         # Open the DB pool before serving (fast, hard deadline): the first request's agents
         # must not spend their budgets connecting to Postgres
         await db.warm_up(app.state.engine)
@@ -67,6 +80,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             yield
         finally:
             app.state.otp_warm_up.cancel()
+            app.state.voice_cleanup.cancel()
             app.state.otp.close()
             app.state.models.close()
             await app.state.engine.dispose()
@@ -100,6 +114,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(routes_feedback.router)
     app.include_router(routes_auth.router)
     app.include_router(routes_chat.router)
+    app.include_router(routes_booking.router)
+    app.include_router(routes_alerts.router)
     app.include_router(routes_user.router)
     app.include_router(routes_places.router)
     app.include_router(routes_voice.router)

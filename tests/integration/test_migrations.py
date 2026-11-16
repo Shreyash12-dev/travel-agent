@@ -18,9 +18,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_migrations_form_one_chain_with_a_single_head() -> None:
     scripts = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
-    assert scripts.get_heads() == ["0003"]
-    chain = [rev.revision for rev in scripts.walk_revisions("base", "0003")]
-    assert chain == ["0003", "0002", "0001"]
+    assert scripts.get_heads() == ["0005"]
+    chain = [rev.revision for rev in scripts.walk_revisions("base", "0005")]
+    assert chain == ["0005", "0004", "0003", "0002", "0001"]
 
 
 async def test_head_schema_has_the_fare_fields_and_the_walkways_table() -> None:
@@ -31,7 +31,7 @@ async def test_head_schema_has_the_fare_fields_and_the_walkways_table() -> None:
             pytest.skip(f"docker Postgres not reachable: {check.error}")
         async with engine.connect() as conn:
             version = await conn.scalar(text("select version_num from alembic_version"))
-            if version != "0003":
+            if version != "0005":
                 pytest.skip(f"database at revision {version}: python -m alembic upgrade head")
             columns = {
                 row[0]: row[1]
@@ -53,6 +53,13 @@ async def test_head_schema_has_the_fare_fields_and_the_walkways_table() -> None:
                 )
             }
             assert walkways == {"id": "int8", "osm_id": "int8", "tags": "jsonb", "geom": "geometry"}
+            journey_type = await conn.scalar(
+                text(
+                    "select udt_name from information_schema.columns "
+                    "where table_name = 'bookings' and column_name = 'journey'"
+                )
+            )
+            assert journey_type == "jsonb"  # 0004: the booked journey outlives the 24 h plan
             indexes = {
                 row[0]
                 for row in await conn.execute(

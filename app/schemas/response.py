@@ -211,6 +211,14 @@ class AlertsResponse(StrictModel):
     alerts: list[Alert] = Field(default_factory=list)
 
 
+class LiveEventResult(StrictModel):
+    """POST /internal/live-events answer: what the Monitoring agent did with the event."""
+
+    alerts_created: int
+    booking_ids: list[str] = Field(default_factory=list)
+    pushed: int = Field(default=0, description="push messages queued (0 while FCM is off)")
+
+
 class FeedbackResponse(StrictModel):
     feedback_saved: bool = True
     rating_saved: bool | None = None

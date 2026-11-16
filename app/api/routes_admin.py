@@ -1,6 +1,8 @@
 """Admin routes: GET /health (Postgres and Redis) and GET /v1/models/status (versions, stub flags).
 
-/internal/live-events joins this file with the Monitoring agent (week 6).
+POST /internal/live-events: a delay feed (operator, poller) pushes {type: delay, route_id,
+delay_min}; the Monitoring agent (Agent 9) writes alerts for the active bookings on that route and
+queues FCM pushes (sent after the answer). Service token only (X-Service-Token), never a user's.
 """
 
 from __future__ import annotations
@@ -11,13 +13,18 @@ from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from app.agents.monitoring import agent as monitoring
+from app.api.deps import ClockDep, SessionDep, SettingsDep, require_service_token
+from app.clients.push_client import push_all
 from app.core.config import MODEL_NAMES, Settings, get_settings
 from app.data import cache, db
 from app.schemas.common import IST
+from app.schemas.request import LiveEvent
+from app.schemas.response import LiveEventResult
 from app.stubs import MODEL_VERSIONS
 
 router = APIRouter(tags=["admin"])
@@ -116,3 +123,26 @@ def models_status(settings: Annotated[Settings, Depends(get_settings)]) -> Model
         registry_found=registry is not None,
         models=models,
     )
+
+
+@router.post(
+    "/internal/live-events",
+    response_model=LiveEventResult,
+    dependencies=[Depends(require_service_token)],
+    include_in_schema=False,
+)
+async def post_live_event(
+    event: LiveEvent,
+    request: Request,
+    background: BackgroundTasks,
+    session: SessionDep,
+    settings: SettingsDep,
+    clock: ClockDep,
+) -> LiveEventResult:
+    pusher = getattr(request.app.state, "pusher", None)
+    result, messages = await monitoring.run(
+        session, event, now=clock(), settings=settings, pusher=pusher
+    )
+    if pusher is not None and messages:
+        background.add_task(push_all, pusher, messages)
+    return result

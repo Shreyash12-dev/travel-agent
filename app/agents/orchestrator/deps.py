@@ -3,7 +3,8 @@
 Passed to the graph per request as config["configurable"]["deps"], so one compiled graph serves
 every request. open_deps() creates the OTP and model clients that were not given and closes only
 those. The LLM client is never created here: callers pass one (the API its app-lifetime client,
-scripts make_llm_client()), so a test can never reach a real LLM by accident; without one, text
+scripts make_llm_client()), so a test can never reach a real LLM by accident (the same for the
+ASR, translation and TTS clients); without one, text
 requests get the Conversation agent's no-LLM fallback.
 """
 
@@ -19,10 +20,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.agents.conversation.geocode import PlaceSearch, gazetteer_search
 from app.agents.orchestrator.display import DisplayLookup, db_lookup
 from app.agents.orchestrator.timing import Budgets
+from app.clients.asr_client import ASRClient
 from app.clients.geocoder_client import GeocoderClient
 from app.clients.llm_client import LLMClient
 from app.clients.model_client import ModelClient
 from app.clients.routing_client import RoutingClient
+from app.clients.translate_client import Translator
+from app.clients.tts_client import TTSClient
 from app.core.config import Settings, get_settings
 from app.schemas.request import UserDefaults
 
@@ -43,6 +47,12 @@ class Deps:
     redis: Redis | None = None  # partial parses (partial:{request_id}), geocoder cache
     geocoder: GeocoderClient | None = None  # used only when GEOCODER_ENABLED
     place_search: PlaceSearch | None = None  # default: the gazetteer table
+    # Language services (like the LLM, never created here): None = voice asks to type, Hindi /
+    # Marathi text goes to the parser untranslated, no spoken reply
+    asr: ASRClient | None = None
+    translator: Translator | None = None
+    tts: TTSClient | None = None
+    voice_replies: bool = False  # the user's preference; spoken only when VOICE_ENABLED too
 
     def __post_init__(self) -> None:
         if self.display_lookup is None and self.sessions is not None:
@@ -66,6 +76,10 @@ def open_deps(
     redis_client: Redis | None = None,
     geocoder: GeocoderClient | None = None,
     place_search: PlaceSearch | None = None,
+    asr: ASRClient | None = None,
+    translator: Translator | None = None,
+    tts: TTSClient | None = None,
+    voice_replies: bool = False,
 ) -> Iterator[Deps]:
     cfg = settings or get_settings()
     own_otp, own_models = otp is None, models is None
@@ -85,6 +99,10 @@ def open_deps(
             redis=redis_client,
             geocoder=geocoder,
             place_search=place_search,
+            asr=asr,
+            translator=translator,
+            tts=tts,
+            voice_replies=voice_replies,
         )
     finally:
         if own_otp:

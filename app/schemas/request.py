@@ -104,6 +104,14 @@ class BookingRequest(StrictModel):
     payment_mode: Literal["demo"] = "demo"
 
 
+class LiveEvent(StrictModel):
+    """POST /internal/live-events body (Agent 9 input; internal, not an app contract)."""
+
+    type: Literal["delay"]
+    route_id: PrefixedId
+    delay_min: int = Field(ge=0, le=600)
+
+
 class CrowdFeedback(StrictModel):
     """One crowd tap. Stored without any user id (ML dataset D10)."""
 

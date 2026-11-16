@@ -1,13 +1,28 @@
-"""GET /v1/config and GET/PUT /v1/me/preferences (Backend Guide section 6)."""
+"""/v1/config, /v1/me/preferences, /v1/me/device-token, DELETE /v1/me (Backend Guide 6, 13).
+
+DELETE /v1/me is "Delete my data" (DPDP Act): see app/data/user_data.py for what goes and what
+stays. /v1/config carries the consent and purpose note for the first-run screen.
+"""
 
 from __future__ import annotations
 
 from fastapi import APIRouter
 
-from app.api.deps import CurrentUser, SessionDep, SettingsDep
-from app.data.models import UserPreferences
+from app.api.deps import CurrentUser, RedisDep, SessionDep, SettingsDep
+from app.data import user_data
+from app.data.models import DeviceToken, UserPreferences
 from app.schemas.common import DEFAULT_MAX_WALK_M, DEFAULT_WEIGHTS, NIGHT_WEIGHTS, Language, Weights
-from app.schemas.user import BBoxOut, CityOut, ConfigOut, PreferencesIn, PreferencesOut
+from app.schemas.user import (
+    BBoxOut,
+    CityOut,
+    ConfigOut,
+    DeleteMeOut,
+    DeviceTokenIn,
+    PreferencesIn,
+    PreferencesOut,
+    PrivacyOut,
+)
+from app.utils import privacy
 from app.utils.geo import CITIES
 
 router = APIRouter(prefix="/v1", tags=["user"])
@@ -43,6 +58,11 @@ def get_config(settings: SettingsDep) -> ConfigOut:
         ],
         max_extra_wait_min=settings.max_extra_wait_min,
         plan_rate_limit_per_min=settings.plan_rate_limit_per_min,
+        privacy=PrivacyOut(
+            notice_version=privacy.NOTICE_VERSION,
+            notice=dict(privacy.NOTICE),
+            delete_endpoint=privacy.DELETE_ENDPOINT,
+        ),
     )
 
 
@@ -89,3 +109,29 @@ async def put_preferences(
     await session.commit()
     await session.refresh(prefs)
     return _to_out(prefs, user.language)
+
+
+# ------------------------------------------------------------------ /v1/me/device-token
+
+
+@router.put("/me/device-token", status_code=204)
+async def put_device_token(body: DeviceTokenIn, user: CurrentUser, session: SessionDep) -> None:
+    """The phone's FCM token for delay alerts (one device per user; the latest wins)."""
+    row = await session.get(DeviceToken, user.id)
+    if row is None:
+        session.add(DeviceToken(user_id=user.id, token=body.token))
+    else:
+        row.token = body.token
+    await session.commit()
+
+
+# ------------------------------------------------------------------ DELETE /v1/me
+
+
+@router.delete("/me", response_model=DeleteMeOut)
+async def delete_me(
+    user: CurrentUser, session: SessionDep, redis: RedisDep, settings: SettingsDep
+) -> DeleteMeOut:
+    """Delete my data: the account and everything that points to it, at once."""
+    removed = await user_data.delete_user_data(session, redis, user.id, settings)
+    return DeleteMeOut(removed=removed)

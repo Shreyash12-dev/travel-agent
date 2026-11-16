@@ -89,5 +89,6 @@ def build_response(state: OrchestratorState, latency_ms: int) -> FinalResponse:
         what_if=state["what_if"],
         latest_safe_departure=state["latest_safe_departure"],
         explanation_text=result.explanation_text if result is not None else None,
+        audio_url=state["audio_url"],
         **common,
     )

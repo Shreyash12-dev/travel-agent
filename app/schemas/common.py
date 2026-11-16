@@ -82,6 +82,13 @@ KNOWN_WARNING_CODES: tuple[str, ...] = (
     "traffic_unavailable",
     "llm_parse_failed",
     "fare_unknown",  # added 2026-11-15: a paid leg had no price at all (fare model and stub failed)
+    # added 2026-11-16: the LLM's explanation failed (timeout, error, a number not in the facts);
+    # explanation_text is the plain template in the user's language. The app shows no banner.
+    "llm_explain_failed",
+    # added 2026-11-16, language services (Agent 2 steps 1-2, spoken reply):
+    "asr_failed",  # the voice note was not understood: status clarify asks to type the trip
+    "translate_failed",  # Hindi / Marathi text was parsed untranslated (results may be weaker)
+    "tts_failed",  # voice replies are on but no audio_url this time: text only
 )
 KNOWN_REMOVED_REASONS: tuple[str, ...] = (
     "over_budget",

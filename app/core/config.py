@@ -47,13 +47,22 @@ class Settings(BaseSettings):
     # hard limit on one LLM call (no Gemini model answered under 1 s, so not the 600 ms budget);
     # the conversation node never runs past the global deadline either
     llm_timeout_ms: int = 1500
+    # the explanation LLM is not called when less than this is left before DEADLINE_MS: no
+    # measured Gemini answer came under ~1.2 s, so a shorter call would only time out
+    llm_explain_min_ms: int = 1000
     traffic_api_key: str = ""
     weather_api_key: str = ""
 
-    # Language services
-    asr_url: str = "http://localhost:9100"
-    tts_url: str = "http://localhost:9200"
-    translate_url: str = "http://localhost:9300"
+    # Language services (Document 1 "Pre-trained models"). Empty URL = the default
+    # implementation: ASR and translation by the LLM (Gemini), speech by gTTS. A URL switches to
+    # that service (Whisper / AI4Bharat, IndicTrans2, a TTS server): app/clients/*_client.py
+    asr_url: str = ""
+    tts_url: str = ""
+    translate_url: str = ""
+    asr_timeout_ms: int = 3000  # Gemini transcribed a 6 s Marathi clip in ~2.1-2.4 s (2026-11-16)
+    asr_min_confidence: float = 0.4  # below: "please type your trip"
+    translate_timeout_ms: int = 1500
+    tts_timeout_ms: int = 2500  # gTTS: ~0.6-0.75 s per 100 characters, one request per chunk
 
     # Auth / demo
     jwt_secret: str = "change-me"
@@ -69,6 +78,20 @@ class Settings(BaseSettings):
     voice_max_bytes: int = 5 * 1024 * 1024
     voice_max_seconds: float = 30.0
     voice_url_ttl_h: int = 24
+
+    # Retention (Backend Guide section 5), enforced by the worker (app/worker.py)
+    plan_requests_retention_days: int = 90
+    model_call_log_retention_days: int = 30  # monitoring only; the guide sets no period
+
+    # Agent 9: POST /internal/live-events needs this token in X-Service-Token. Empty = the
+    # endpoint answers 503 (switched off)
+    internal_service_token: str = ""
+    alert_min_delay_min: int = 3  # smaller delays make no alert
+    rebook_delay_min: int = 10  # from this delay on, an alert suggests "rebook"
+    # FCM push (HTTP v1). Off until the frontend person's Firebase project exists
+    fcm_enabled: bool = False
+    fcm_project_id: str = ""
+    fcm_credentials_file: str = ""  # service-account JSON, never in Git
 
     # Places search: gazetteer first; the outside geocoder only when enabled (off by default)
     geocoder_enabled: bool = False
@@ -94,6 +117,9 @@ class Settings(BaseSettings):
     budget_decision_ms: int = 300
     budget_display_ms: int = 200  # stop and route names from Postgres (O3)
     deadline_ms: int = 1800  # after this, optional work is skipped (section 8)
+    # ASR and translation time comes on top of deadline_ms; nothing runs past this total (the
+    # app gives up after 6 s), so the spoken reply is the first thing dropped
+    total_deadline_ms: int = 5500
 
     def startup_problems(self) -> list[str]:
         """Why the app must not start (section 13): a default or short JWT_SECRET.

@@ -1,9 +1,8 @@
 """Deterministic explanation templates in English, Hindi and Marathi (Backend Guide 9, Agent 7).
 
-Used as the explanation until the LLM writer exists (week 5), and afterwards as its fallback when
-the LLM fails or its numbers do not match the facts. Placeholders are filled by
-app/agents/decision/explain.py; numbers stay in ASCII digits so the number check can compare
-them with the facts. Auto is "rickshaw" (रिक्षा) in Marathi usage.
+The explanation's fallback when the LLM fails or its numbers do not match the facts. Placeholders
+are filled by app/agents/decision/explain.py; numbers stay in ASCII digits so the number check
+can compare them with the facts. Auto is "rickshaw" (रिक्षा) in Marathi usage.
 """
 
 from __future__ import annotations
@@ -59,7 +58,13 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "to COEP.",
         "clarify.same_place": "Your start and destination are both {place}. Where do you want "
         "to go?",
+        "clarify.voice_failed": "Sorry, I could not hear that clearly. Please type your trip, for "
+        "example: from Hinjewadi to COEP.",
         "join": "; ",
+        "and": "and",
+        "alert.title": "Delay on your trip",
+        "alert.delay": "{route} is running {minutes} min late.",
+        "alert.delay_rebook": "{route} is running {minutes} min late. You may want another route.",
     },
     "hi": {
         "money": "₹{n}",
@@ -99,7 +104,14 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "clarify.personal_place": '"{place}" कौन सी जगह है? कृपया उसका नाम या इलाका बताएँ।',
         "clarify.llm_failed": "माफ़ कीजिए, मैं समझ नहीं पाया। कृपया ऐसे लिखें: हिंजवडी से COEP।",
         "clarify.same_place": "शुरुआत और मंज़िल दोनों {place} हैं। आप कहाँ जाना चाहते हैं?",
+        "clarify.voice_failed": (
+            "माफ़ कीजिए, मैं ठीक से सुन नहीं पाया। कृपया अपनी यात्रा लिखें, जैसे: हिंजवडी से COEP।"
+        ),
         "join": "; ",
+        "and": "और",
+        "alert.title": "आपकी यात्रा में देरी",
+        "alert.delay": "{route} {minutes} मिनट देरी से चल रही है।",
+        "alert.delay_rebook": "{route} {minutes} मिनट देरी से चल रही है। आप दूसरा रास्ता देख सकते हैं।",
     },
     "mr": {
         "money": "₹{n}",
@@ -141,7 +153,14 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "clarify.personal_place": '"{place}" म्हणजे कोणते ठिकाण? कृपया त्याचे नाव किंवा भाग सांगा.',
         "clarify.llm_failed": "माफ करा, मला समजले नाही. कृपया असे लिहा: हिंजवडीहून COEP.",
         "clarify.same_place": "सुरुवात आणि ठिकाण दोन्ही {place} आहेत. तुम्हाला कुठे जायचे आहे?",
+        "clarify.voice_failed": (
+            "माफ करा, मला नीट ऐकू आले नाही. कृपया तुमचा प्रवास लिहा, उदा.: हिंजवडीहून COEP."
+        ),
         "join": "; ",
+        "and": "आणि",
+        "alert.title": "तुमच्या प्रवासात उशीर",
+        "alert.delay": "{route} {minutes} मिनिटे उशिरा धावत आहे.",
+        "alert.delay_rebook": "{route} {minutes} मिनिटे उशिरा धावत आहे. तुम्ही दुसरा मार्ग पाहू शकता.",
     },
 }
 

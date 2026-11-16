@@ -6,18 +6,19 @@ ignored by the routes.
 
 from __future__ import annotations
 
+import hmac
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 import redis.asyncio as redis
-from fastapi import Depends, Request
+from fastapi import Depends, Header, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
-from app.core.errors import RateLimitedError, UnauthorizedError
+from app.core.errors import AppError, RateLimitedError, UnauthorizedError
 from app.core.security import InvalidToken, decode_token
 from app.data.db import get_session
 from app.data.models import User
@@ -38,6 +39,15 @@ def get_redis(request: Request) -> redis.Redis:
 RedisDep = Annotated[redis.Redis, Depends(get_redis)]
 
 
+def get_optional_redis(request: Request) -> redis.Redis | None:
+    """For best-effort extras that must never fail the request (e.g. the voice owner record)."""
+    client: redis.Redis | None = getattr(request.app.state, "redis", None)
+    return client
+
+
+OptionalRedisDep = Annotated[redis.Redis | None, Depends(get_optional_redis)]
+
+
 async def get_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     session: SessionDep,
@@ -56,6 +66,28 @@ async def get_current_user(
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+def require_service_token(
+    settings: SettingsDep,
+    x_service_token: Annotated[str | None, Header()] = None,
+) -> None:
+    """/internal/* routes: the X-Service-Token header must equal INTERNAL_SERVICE_TOKEN.
+
+    No user token works here. An empty INTERNAL_SERVICE_TOKEN switches the routes off (503), so
+    a forgotten setting never leaves them open.
+    """
+    expected = settings.internal_service_token
+    if not expected:
+        raise AppError(
+            "internal routes are switched off (INTERNAL_SERVICE_TOKEN is empty)",
+            code="not_configured",
+            status_code=503,
+        )
+    if x_service_token is None or not hmac.compare_digest(
+        x_service_token.encode(), expected.encode()
+    ):
+        raise UnauthorizedError("missing or wrong service token")
 
 
 def utc_now() -> datetime:

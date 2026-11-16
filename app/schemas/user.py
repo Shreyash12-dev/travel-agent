@@ -1,4 +1,4 @@
-"""/v1/config and /v1/me/preferences shapes (Backend Guide section 6, open item O7)."""
+"""/v1/config, /v1/me/preferences and /v1/me shapes (Backend Guide section 6, open item O7)."""
 
 from __future__ import annotations
 
@@ -26,6 +26,14 @@ class CityOut(StrictModel):
     center: dict[str, float]
 
 
+class PrivacyOut(StrictModel):
+    """Consent and purpose note for the first-run screen (DPDP Act); app/utils/privacy.py."""
+
+    notice_version: str = Field(description="changes with the text: ask for consent again")
+    notice: dict[str, str] = Field(description="the note in en, hi and mr")
+    delete_endpoint: str = Field(description="DELETE /v1/me removes all the user's data")
+
+
 class ConfigOut(StrictModel):
     """GET /v1/config: flags, app defaults and supported cities. Public, no token needed."""
 
@@ -39,6 +47,7 @@ class ConfigOut(StrictModel):
     cities: list[CityOut]
     max_extra_wait_min: int
     plan_rate_limit_per_min: int
+    privacy: PrivacyOut
 
 
 class PreferencesOut(StrictModel):
@@ -60,3 +69,16 @@ class PreferencesIn(StrictModel):
     language: Language | None = None
     night_mode: NightMode | None = None
     voice_replies: bool | None = None
+
+
+class DeviceTokenIn(StrictModel):
+    """PUT /v1/me/device-token: the phone's FCM registration token (push alerts)."""
+
+    token: str = Field(min_length=10, max_length=4096)
+
+
+class DeleteMeOut(StrictModel):
+    """DELETE /v1/me: what was removed, per kind (rows, files, Redis sessions)."""
+
+    deleted: bool = True
+    removed: dict[str, int]

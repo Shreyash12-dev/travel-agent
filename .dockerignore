@@ -1,0 +1,12 @@
+# Never in the image: secrets, local data, caches (the API and worker read settings from env)
+.env
+.venv/
+.git/
+**/__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+routing/
+models_cache/
+voice_uploads/
+frontend/

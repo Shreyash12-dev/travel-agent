@@ -1,9 +1,12 @@
 PY ?= python
 
-.PHONY: run test lint schemas seed demo migrate
+.PHONY: run worker test lint schemas seed demo migrate
 
 run:
 	$(PY) -m uvicorn app.main:app --reload --port 8000
+
+worker:
+	$(PY) -m app.worker
 
 test:
 	$(PY) -m pytest -q

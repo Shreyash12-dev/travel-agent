@@ -1,12 +1,16 @@
 """Agent 1, Orchestrator: the LangGraph state graph for one /v1/plan request (Backend Guide 8).
 
     START -> input_type form:        parse_form (ParsedRequest built in code)
-             input_type text, voice: conversation (placeholder: asks to use the form)
+             input_type text, voice: listen (ASR; Devanagari -> English) -> voice not
+                                     understood? -----------------------> END (status clarify)
+                                     -> conversation (LLM parse, places)
       -> needs_clarification? ------------------------------------------> END (status clarify)
       -> route_planner
       -> no candidate journey at all? ----------------------------------> END (status error)
       -> last_mile | transit_scoring     (in parallel; finish_scoring waits for both)
-      -> finish_scoring -> next_bus_what_if -> decision -> display -> END
+      -> finish_scoring -> next_bus_what_if -> decision
+      -> explain | display               (in parallel)
+      -> speak (the explanation as audio when voice replies are on) -> END
 
     response = await run(plan_request, deps=...)          # FinalResponse
     outcome = await execute(plan_request, deps=...)       # + parsed, journeys, timings
@@ -45,7 +49,11 @@ FORK = ["last_mile", "transit_scoring"]
 
 
 def _after_start(state: OrchestratorState) -> str:
-    return "parse_form" if state["request"].input_type == "form" else "conversation"
+    return "parse_form" if state["request"].input_type == "form" else "listen"
+
+
+def _after_listen(state: OrchestratorState) -> str:
+    return END if state["parsed"] is not None else "conversation"  # voice not understood
 
 
 def _after_parse(state: OrchestratorState) -> str:
@@ -66,15 +74,18 @@ def build_graph() -> Any:
     for name, node in NODES.items():
         graph.add_node(name, node)  # type: ignore[call-overload]
 
-    graph.add_conditional_edges(START, _after_start, ["parse_form", "conversation"])
+    graph.add_conditional_edges(START, _after_start, ["parse_form", "listen"])
+    graph.add_conditional_edges("listen", _after_listen, ["conversation", END])
     for parser in ("parse_form", "conversation"):
         graph.add_conditional_edges(parser, _after_parse, ["route_planner", END])
     graph.add_conditional_edges("route_planner", _after_route_planner, [*FORK, END])
     graph.add_edge(FORK, "finish_scoring")  # waits for both branches
     graph.add_edge("finish_scoring", "next_bus_what_if")
     graph.add_edge("next_bus_what_if", "decision")
-    graph.add_edge("decision", "display")
-    graph.add_edge("display", END)
+    for side in ("explain", "display"):  # the LLM's wording never delays the display names
+        graph.add_edge("decision", side)
+    graph.add_edge(["explain", "display"], "speak")  # speaks the final explanation text
+    graph.add_edge("speak", END)
     return graph.compile()
 
 
@@ -101,7 +112,7 @@ async def execute(request: PlanRequest, *, deps: Deps | None = None) -> Outcome:
     try:
         holder: AbstractContextManager[Deps] = open_deps() if deps is None else nullcontext(deps)
         with holder as d:
-            state0 = initial_state(request, started + d.budgets.deadline_s)
+            state0 = initial_state(request, started + d.budgets.deadline_s, started)
             final: OrchestratorState = await compiled_graph().ainvoke(
                 state0, config={"configurable": {"deps": d}}
             )

@@ -9,12 +9,20 @@
 - audio_url: /v1/voice/files/<file>?expires=<unix>&sig=<hmac>; the HMAC (SHA-256, JWT_SECRET)
   covers the file name and expiry, so the URL can be handed to the ASR service without a token
   and stops working after VOICE_URL_TTL_H hours.
-- delete_expired(): removes files older than the TTL; run hourly by the worker
-  (cleanup_voice_job) so voice data is gone within 24 h even if nobody asks for it.
+- delete_expired(): removes files older than the TTL. cleanup_forever() runs it at startup and
+  then hourly inside the API process (main.py), so voice data is gone within 24 h (+1 h) even if
+  nobody asks for it; cleanup_voice_job is the same for an arq worker once one exists.
+- read_signed(): the ASR step reads an upload back from its audio_url (checked like a download;
+  only this server's own signed links are accepted, never an outside URL).
+- store_reply(): a spoken reply (TTS, MP3 or WAV) is saved the same way, v_r_<id>.<ext>, with the
+  same signed URL and the same 24 h deletion.
+- Owner: files and names carry no user id. For "Delete my data" only, Redis remembers the user's
+  file names (voice_owner:{user_id}, expiring with the files, 24 h); delete_owned() removes them.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import logging
@@ -24,13 +32,16 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import parse_qs, urlsplit
 
 from app.core.config import Settings, get_settings
 
 log = logging.getLogger(__name__)
 
-AudioFormat = Literal["wav", "m4a"]
-MEDIA_TYPES: dict[AudioFormat, str] = {"wav": "audio/wav", "m4a": "audio/mp4"}
+AudioFormat = Literal["wav", "m4a"]  # what an upload may be
+FileFormat = Literal["wav", "m4a", "mp3"]  # what is stored (spoken replies may be MP3)
+MEDIA_TYPES: dict[FileFormat, str] = {"wav": "audio/wav", "m4a": "audio/mp4", "mp3": "audio/mpeg"}
+FILES_PATH = "/v1/voice/files/"  # routes_voice.get_voice_file
 M4A_BRANDS = frozenset({b"M4A ", b"M4B ", b"mp41", b"mp42", b"isom", b"iso2", b"3gp4", b"3gp5"})
 SIG_HEX = 32  # characters of the HMAC kept in the URL (128 bits)
 
@@ -47,7 +58,7 @@ class AudioError(ValueError):
 @dataclass(frozen=True)
 class StoredVoice:
     file_name: str
-    format: AudioFormat
+    format: FileFormat
     duration_s: float
     size_bytes: int
     expires_at: int  # unix seconds
@@ -182,6 +193,63 @@ def store(data: bytes, settings: Settings, now: float | None = None) -> StoredVo
     )
 
 
+def store_reply(
+    data: bytes, fmt: FileFormat, settings: Settings, now: float | None = None
+) -> StoredVoice:
+    """Save a spoken reply (our own TTS output, so no upload checks); deleted after 24 h too."""
+    file_name = f"v_r_{secrets.token_hex(12)}.{fmt}"
+    (voice_dir(settings) / file_name).write_bytes(data)
+    issued = int(now if now is not None else time.time())
+    return StoredVoice(
+        file_name=file_name,
+        format=fmt,
+        duration_s=0.0,  # not measured for replies
+        size_bytes=len(data),
+        expires_at=issued + settings.voice_url_ttl_h * 3600,
+    )
+
+
+def signed_path(stored: StoredVoice, settings: Settings) -> str:
+    """'/v1/voice/files/<file>?expires=..&sig=..' (the API adds its own host)."""
+    sig = sign(stored.file_name, stored.expires_at, settings)
+    return f"{FILES_PATH}{stored.file_name}?expires={stored.expires_at}&sig={sig}"
+
+
+def media_type_of(file_name: str) -> str:
+    by_ext: dict[str, str] = {str(k): v for k, v in MEDIA_TYPES.items()}
+    return by_ext.get(file_name.rsplit(".", 1)[-1], "application/octet-stream")
+
+
+def read_signed(
+    audio_url: str, settings: Settings, now: float | None = None
+) -> tuple[bytes, AudioFormat]:
+    """The uploaded audio behind one of our signed audio_urls, or AudioError.
+
+    The host is ignored (the app may reach the API under another name); the path, expiry and
+    signature must be ours. An outside URL is never fetched.
+    """
+    parts = urlsplit(audio_url)
+    if not parts.path.startswith(FILES_PATH):
+        raise AudioError("audio_url is not a voice upload of this server", "bad_audio_url", 422)
+    file_name = parts.path[len(FILES_PATH) :]
+    query = parse_qs(parts.query)
+    try:
+        expires, sig = int(query["expires"][0]), query["sig"][0]
+    except (KeyError, IndexError, ValueError) as exc:
+        raise AudioError("audio_url has no valid signature", "bad_audio_url", 422) from exc
+    check = verify(file_name, expires, sig, settings, now)
+    if check != "ok":
+        raise AudioError(f"audio_url is not usable ({check})", "bad_audio_url", 422)
+    path = path_of(file_name, settings)
+    if path is None:
+        raise AudioError("the voice file is gone", "expired", 410)
+    data = path.read_bytes()
+    fmt = sniff_format(data[:12])
+    if fmt is None:
+        raise AudioError("the voice file is not WAV or M4A", "unsupported_media_type", 415)
+    return data, fmt
+
+
 def path_of(file_name: str, settings: Settings) -> Path | None:
     """The stored file for a name from a URL, or None (also for anything path-like)."""
     if Path(file_name).name != file_name or not file_name.startswith("v_"):
@@ -207,6 +275,49 @@ def delete_expired(settings: Settings, now: float | None = None) -> int:
     if removed:
         log.info("voice cleanup removed %d file(s)", removed)
     return removed
+
+
+# --------------------------------------------------------------------------- owner (Delete my data)
+
+
+def owner_key(user_id: str) -> str:
+    return f"voice_owner:{user_id}"
+
+
+async def remember_owner(redis: Any, user_id: str, file_name: str, settings: Settings) -> None:
+    """Note that `file_name` belongs to the user, for as long as the file lives."""
+    key = owner_key(user_id)
+    await redis.sadd(key, file_name)
+    await redis.expire(key, settings.voice_url_ttl_h * 3600)
+
+
+async def delete_owned(redis: Any, user_id: str, settings: Settings) -> int:
+    """Delete the user's voice uploads and spoken replies now; returns how many files."""
+    key = owner_key(user_id)
+    removed = 0
+    for name in await redis.smembers(key):
+        path = path_of(str(name), settings)
+        if path is not None:
+            try:
+                path.unlink()
+                removed += 1
+            except OSError as exc:  # gone already, or in use: the hourly sweep removes it
+                log.warning("could not delete %s: %s", path.name, exc)
+    await redis.delete(key)
+    return removed
+
+
+CLEANUP_EVERY_S = 3600
+
+
+async def cleanup_forever(settings: Settings, every_s: float = CLEANUP_EVERY_S) -> None:
+    """delete_expired() now and then every `every_s` seconds, until cancelled (API lifespan)."""
+    while True:
+        try:
+            await asyncio.to_thread(delete_expired, settings)
+        except Exception:  # noqa: BLE001 - a failed sweep is retried next time
+            log.exception("voice cleanup failed")
+        await asyncio.sleep(every_s)
 
 
 async def cleanup_voice_job(ctx: dict[str, Any]) -> int:

@@ -10,10 +10,19 @@ Budget (section 12, configurable in .env):
     last-mile + scoring         500 ms  shared: the parallel fork, then finish_scoring gets what
                                         the slower branch left (at least MIN_STEP_S)
     next-bus and what-if        200 ms
-    decision and explanation    300 ms
+    listen (voice, hi/mr text)          ASR up to ASR_TIMEOUT_MS (3000), translation up to
+                                        TRANSLATE_TIMEOUT_MS (1500). Not in the guide's table:
+                                        the global deadline starts again after it (DEADLINE_MS
+                                        for planning), capped by TOTAL_DEADLINE_MS (5500)
+    decision and explanation    300 ms  the rules and the template text; then the explain node
+                                        (in parallel with display) may wait for the LLM's
+                                        wording up to LLM_TIMEOUT_MS, never past the global
+                                        deadline, and not at all with under LLM_EXPLAIN_MIN_MS
+                                        left
     display fields (O3)         200 ms  (not in the table: two small Postgres reads; measured
                                         40-100 ms locally, so 100 ms fired on normal requests)
     global deadline            1800 ms  after it, optional nodes are skipped
+    speak (voice replies on)            TTS up to TTS_TIMEOUT_MS (2500), cut at TOTAL_DEADLINE_MS
 
 Every node runs through guarded():
 1. optional node past the deadline: skipped, its fallback applies;
@@ -57,7 +66,8 @@ TimeoutFn = Callable[["OrchestratorState", "Budgets"], float]
 Node = Callable[["OrchestratorState", RunnableConfig], Awaitable[Update]]
 
 # Warning codes the orchestrator adds when a node falls back (additive to open item O5; the app
-# shows a generic banner for codes it does not know). The conversation node reuses llm_parse_failed.
+# shows a generic banner for codes it does not know). The conversation node reuses llm_parse_failed,
+# the explain node llm_explain_failed (both in KNOWN_WARNING_CODES).
 NODE_WARNING_CODES: tuple[str, ...] = (
     "last_mile_fallback",
     "transit_scoring_fallback",
@@ -74,6 +84,8 @@ class Budgets:
 
     conversation_s: float = 0.6
     conversation_llm_s: float = 1.5  # one LLM call (LLM_TIMEOUT_MS)
+    explain_llm_s: float = 1.5  # the explanation's LLM call (LLM_TIMEOUT_MS)
+    explain_min_s: float = 1.0  # less left before the deadline: template (LLM_EXPLAIN_MIN_MS)
     route_planner_s: float = 0.4
     route_planner_retry_s: float = 1.0
     last_mile_scoring_s: float = 0.5
@@ -81,12 +93,18 @@ class Budgets:
     decision_s: float = 0.3
     display_s: float = 0.2
     deadline_s: float = 1.8
+    asr_s: float = 3.0  # ASR_TIMEOUT_MS
+    translate_s: float = 1.5  # TRANSLATE_TIMEOUT_MS
+    tts_s: float = 2.5  # TTS_TIMEOUT_MS
+    total_s: float = 5.5  # TOTAL_DEADLINE_MS: nothing runs past it
 
     @classmethod
     def from_settings(cls, cfg: Settings) -> Budgets:
         return cls(
             conversation_s=cfg.budget_conversation_ms / 1000,
             conversation_llm_s=cfg.llm_timeout_ms / 1000,
+            explain_llm_s=cfg.llm_timeout_ms / 1000,
+            explain_min_s=cfg.llm_explain_min_ms / 1000,
             route_planner_s=cfg.budget_route_planner_ms / 1000,
             route_planner_retry_s=cfg.budget_route_planner_retry_ms / 1000,
             last_mile_scoring_s=cfg.budget_last_mile_scoring_ms / 1000,
@@ -94,6 +112,10 @@ class Budgets:
             decision_s=cfg.budget_decision_ms / 1000,
             display_s=cfg.budget_display_ms / 1000,
             deadline_s=cfg.deadline_ms / 1000,
+            asr_s=cfg.asr_timeout_ms / 1000,
+            translate_s=cfg.translate_timeout_ms / 1000,
+            tts_s=cfg.tts_timeout_ms / 1000,
+            total_s=cfg.total_deadline_ms / 1000,
         )
 
 
@@ -110,6 +132,40 @@ def conversation_llm_timeout(state: OrchestratorState, budgets: Budgets) -> floa
 def conversation_timeout(state: OrchestratorState, budgets: Budgets) -> float:
     """The conversation node's own limit: the LLM's time plus the place lookups."""
     return conversation_llm_timeout(state, budgets) + PLACES_S
+
+
+def total_left(state: OrchestratorState, budgets: Budgets) -> float:
+    """Seconds until TOTAL_DEADLINE_MS (negative once it has passed)."""
+    return state["started"] + budgets.total_s - time.perf_counter()
+
+
+def after_listening(state: OrchestratorState, budgets: Budgets) -> float:
+    """The planning deadline once ASR / translation are done: DEADLINE_MS from now, so the 1.8 s
+    budget covers planning only, but never past TOTAL_DEADLINE_MS."""
+    return min(time.perf_counter() + budgets.deadline_s, state["started"] + budgets.total_s)
+
+
+def listen_timeout(state: OrchestratorState, budgets: Budgets) -> float:
+    """The listen node's own limit: ASR plus translation, a little over their own limits."""
+    return budgets.asr_s + budgets.translate_s + MIN_STEP_S
+
+
+def speak_timeout(state: OrchestratorState, budgets: Budgets) -> float:
+    """The speak node's own limit: a little over the TTS call's (see nodes._speak)."""
+    return max(0.0, min(budgets.tts_s, total_left(state, budgets))) + MIN_STEP_S
+
+
+def explain_llm_timeout(state: OrchestratorState, budgets: Budgets) -> float:
+    """What the explanation's LLM call may take: LLM_TIMEOUT_MS, cut at the global deadline.
+
+    Zero or negative once the deadline has passed (explain.word then keeps the template).
+    """
+    return min(budgets.explain_llm_s, state["deadline"] - time.perf_counter())
+
+
+def explain_timeout(state: OrchestratorState, budgets: Budgets) -> float:
+    """The explain node's own limit: a little over the LLM's, so the LLM's fires first."""
+    return max(0.0, explain_llm_timeout(state, budgets)) + MIN_STEP_S
 
 
 def finish_scoring_timeout(state: OrchestratorState, budgets: Budgets) -> float:

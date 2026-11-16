@@ -3,8 +3,9 @@
 POST /v1/voice/upload  multipart field "file": WAV or M4A, at most 5 MB and 30 s.
     -> {audio_url, expires_at, format, duration_s, size_bytes}; the app sends audio_url in
        POST /v1/plan with input_type voice. Needs a logged-in user and VOICE_ENABLED=true.
-GET /v1/voice/files/{file}?expires=&sig=  the audio itself, for the ASR step. No token: the
-    signed, expiring URL is the permission (see app/data/voice_store.py).
+GET /v1/voice/files/{file}?expires=&sig=  the audio itself: an upload, or a spoken reply (MP3)
+    from POST /v1/plan's audio_url. No token: the signed, expiring URL is the permission (see
+    app/data/voice_store.py).
 
 Refusals use the standard error body: 413 payload_too_large, 415 unsupported_media_type,
 422 audio_too_long / validation_error, 403 voice_disabled, 410 expired.
@@ -12,17 +13,20 @@ Refusals use the standard error body: 413 payload_too_large, 415 unsupported_med
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, File, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 
-from app.api.deps import CurrentUser, SettingsDep
+from app.api.deps import CurrentUser, OptionalRedisDep, SettingsDep
 from app.core.errors import AppError, NotFoundError
 from app.data import voice_store
 from app.schemas.common import IST
 from app.schemas.response import VoiceUploadResponse
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1/voice", tags=["voice"])
 
@@ -46,6 +50,7 @@ async def upload_voice(
     request: Request,
     user: CurrentUser,
     settings: SettingsDep,
+    redis: OptionalRedisDep,
     file: Annotated[UploadFile, File(description="WAV or M4A, at most 30 s and 5 MB")],
 ) -> VoiceUploadResponse:
     if not settings.voice_enabled:
@@ -56,6 +61,11 @@ async def upload_voice(
     except voice_store.AudioError as exc:
         raise AppError(str(exc), code=exc.code, status_code=exc.status_code) from exc
 
+    try:  # for Delete my data only; the 24 h deletion does not depend on it
+        if redis is not None:
+            await voice_store.remember_owner(redis, user.id, stored.file_name, settings)
+    except Exception as exc:  # noqa: BLE001 - Redis down must not lose the upload
+        log.warning("voice owner not recorded: %s", exc)
     sig = voice_store.sign(stored.file_name, stored.expires_at, settings)
     url = request.url_for("get_voice_file", file_name=stored.file_name)
     audio_url = str(url.include_query_params(expires=stored.expires_at, sig=sig))
@@ -83,5 +93,4 @@ async def get_voice_file(
     path = voice_store.path_of(file_name, settings)
     if path is None:
         raise NotFoundError("unknown voice file")
-    media_type = voice_store.MEDIA_TYPES["wav" if file_name.endswith(".wav") else "m4a"]
-    return FileResponse(path, media_type=media_type)
+    return FileResponse(path, media_type=voice_store.media_type_of(file_name))

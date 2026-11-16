@@ -35,5 +35,21 @@ services:
       timeout: 5s
       retries: 20
       start_period: 60s
+  worker:
+    # arq worker: retention jobs (voice files 24 h, plan_results, plan_requests 90 days,
+    # model_call_log). Locally without Docker: python -m app.worker (or .	asks.ps1 worker).
+    #   docker compose up -d --build worker
+    build: .
+    command: ["python", "-m", "app.worker"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://travel:travel@postgres:5432/travel
+      REDIS_URL: redis://redis:6379/0
+      VOICE_DIR: /app/voice_uploads
+      PLAN_REQUESTS_RETENTION_DAYS: ${PLAN_REQUESTS_RETENTION_DAYS:-90}
+      MODEL_CALL_LOG_RETENTION_DAYS: ${MODEL_CALL_LOG_RETENTION_DAYS:-30}
+    # the API on the host writes voice files here; the worker deletes them after 24 h
+    volumes: ["./voice_uploads:/app/voice_uploads"]
+    depends_on: [postgres, redis]
+    restart: unless-stopped
 volumes:
   pgdata:

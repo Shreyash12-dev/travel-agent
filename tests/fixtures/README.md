@@ -75,8 +75,11 @@ user id; the token only stops spam.
 - `warnings[]`: `crowd_is_estimate`, `delay_is_estimate`, `safety_is_estimate`, `fare_is_estimate`,
   `live_bus_missing`, `traffic_unavailable`, `llm_parse_failed`, and `fare_unknown` (a fare could
   not be priced at all: that journey's `total_cost_inr` holds only its priced legs and
-  `cost_is_estimate` is true; show "fare not known" rather than the number). Unknown codes go to
-  the debug log.
+  `cost_is_estimate` is true; show "fare not known" rather than the number), and
+  `llm_explain_failed` (`explanation_text` is the plain template text; show nothing extra),
+  `asr_failed` (with status clarify: the voice note was not understood, ask to type),
+  `translate_failed` (show nothing) and `tts_failed` (voice replies on, but no `audio_url`).
+  Unknown codes go to the debug log.
 - `status: clarify` carries `clarification_question`; resend the answer as text with the same
   `request_id`. `status: error` carries `error.code` and `error.message`; show Retry with the same
   `request_id`.

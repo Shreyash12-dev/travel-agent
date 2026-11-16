@@ -3,9 +3,12 @@
     node              body                                         fallback (+ warning code)
     parse_form        ParsedRequest from the form, in code         clarify: check the form
                                                                    (llm_parse_failed)
-    conversation      Agent 2 on typed text (LLM parse, places,    one simple question: "say it
-                      limits, weights, Redis draft); voice asks    like: from Hinjewadi to COEP"
-                      to type until week 5                         (llm_parse_failed)
+    listen            Agent 2 steps 1-2: voice -> ASR; Devanagari  voice: "please type your
+                      text (or transcript) -> English for the      trip" (asr_failed); text: the
+                      parser, place names kept                     original text (translate_failed)
+    conversation      Agent 2 on the text (LLM parse, places,      one simple question: "say it
+                      limits, weights, Redis draft)                like: from Hinjewadi to COEP"
+                                                                   (llm_parse_failed)
     route_planner     Agent 3 on OTP (400 ms, then one retry of     error routing_unavailable, or
                       up to 1 s if that timed out: cold OTP);      the planner's own AppError
                       no journey -> error no_route                 (e.g. outside_service_area)
@@ -19,9 +22,15 @@
                       trips, what-if times, latest safe departure  (next_bus_fallback)
     decision          Agent 7: filter, Pareto, rank, explain       Agent 7 with the rank stub
                                                                    (decision_fallback)
+    explain           the LLM's wording of the decision's facts,   the template text stays
+                      if it passes the number check; otherwise     (llm_explain_failed only when
+                      the template text (explain.word)             the LLM failed)
     display           O3 fields from stops / routes + polyline     polyline only (display_fallback)
+    speak             the explanation as audio (voice replies on)  text only (tts_failed)
 
-next_bus_what_if and display are optional: skipped after the global deadline.
+next_bus_what_if and display are optional: skipped after the global deadline. explain is not
+optional in that sense: it handles the deadline itself (no LLM call with under
+LLM_EXPLAIN_MIN_MS left), so a planned skip adds no warning.
 """
 
 from __future__ import annotations
@@ -31,31 +40,41 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import conversation, decision, last_mile, next_bus_whatif, route_planner, scoring
+from app.agents.conversation import asr, translate, tts
 from app.agents.conversation.geocode import Geocode
 from app.agents.conversation.partial import PartialStore
+from app.agents.decision import explain
 from app.agents.last_mile.accessibility import load_accessibility
 from app.agents.last_mile.walking import walk_segments
 from app.agents.orchestrator.deps import Deps
 from app.agents.orchestrator.display import DisplayData, enrich_all, ids_in
 from app.agents.orchestrator.form import parsed_from_form
-from app.agents.orchestrator.state import OrchestratorState
+from app.agents.orchestrator.state import Listened, OrchestratorState
 from app.agents.orchestrator.timing import (
     Budgets,
     NodeSpec,
     TimeoutFn,
     Update,
+    after_listening,
     conversation_llm_timeout,
     conversation_timeout,
+    explain_llm_timeout,
+    explain_timeout,
     finish_scoring_timeout,
     guarded,
+    listen_timeout,
+    speak_timeout,
+    total_left,
 )
 from app.clients.geocoder_client import search_cached
 from app.core.errors import AppError, UpstreamDownError
+from app.data import voice_store
 from app.schemas.common import DEFAULT_WEIGHTS, City, Language
 from app.schemas.journey import Journey
 from app.schemas.request import ParsedRequest, PlanRequest
@@ -148,10 +167,79 @@ def geocode_for(deps: Deps, lang: str) -> Geocode | None:
     return geocode
 
 
+# --------------------------------------------------------------------------- listen
+
+
+async def _listen(state: OrchestratorState, deps: Deps) -> Update:
+    """Agent 2 steps 1-2: ASR for voice, then English for the parser when the text is Devanagari.
+
+    After it the planning deadline starts again (timing.after_listening): ASR and translation are
+    not part of the guide's 1.8 s budget, but nothing runs past TOTAL_DEADLINE_MS.
+    """
+    request, budgets = state["request"], deps.budgets
+    language = str(request.language_hint or Language.en)
+    text, transcript, english = request.text or "", None, None
+    warnings: list[str] = []
+    if request.input_type == "voice":
+        try:
+            heard = await asr.listen(
+                request.audio_url,
+                language,
+                deps.asr,
+                deps.settings,
+                timeout_s=min(budgets.asr_s, total_left(state, budgets) - budgets.deadline_s),
+            )
+        except asr.NotHeard as exc:
+            log.warning("listen: voice not understood (%s); asking to type", exc.reason)
+            return {
+                "parsed": clarify(request, "clarify.voice_failed"),
+                "warnings": [asr.ASR_FAILED],
+            }
+        text, transcript, language = heard.text, heard.text, heard.language
+        if translate.needs_translation(heard.text) and heard.english:
+            english = heard.english  # the ASR translated already: no second call
+    if english is None and translate.needs_translation(text):
+        result = await translate.to_english(
+            text,
+            language,
+            deps.translator,
+            timeout_s=min(budgets.translate_s, total_left(state, budgets) - budgets.deadline_s),
+        )
+        if result.warning:
+            warnings.append(result.warning)
+        english = result.text if result.translated else None
+    listened = Listened(english or text, transcript, language, english is not None)
+    update: Update = {"listened": listened, "warnings": warnings}
+    if request.input_type == "voice" or translate.needs_translation(text):
+        update["deadline"] = after_listening(state, budgets)
+    return update
+
+
+async def _listen_fallback(
+    state: OrchestratorState, deps: Deps, exc: BaseException | None
+) -> Update:
+    """Voice: ask to type. Text: the parser reads the original text."""
+    request = state["request"]
+    deadline = after_listening(state, deps.budgets)
+    if request.input_type == "voice":
+        return {
+            "parsed": clarify(request, "clarify.voice_failed"),
+            "warnings": [asr.ASR_FAILED],
+            "deadline": deadline,
+        }
+    return {"warnings": [translate.TRANSLATE_FAILED], "deadline": deadline}
+
+
+# --------------------------------------------------------------------------- conversation
+
+
 async def _conversation(state: OrchestratorState, deps: Deps) -> Update:
     request = state["request"]
-    if request.input_type == "voice":  # ASR and translation come in week 5
-        return {"parsed": clarify(request, "clarify.voice_not_ready")}
+    listened = state["listened"]
+    if listened is not None:  # the transcript and/or the English translation
+        request = request.model_copy(update={"text": listened.parser_text})
+    if not (request.text or "").strip():  # voice without a usable transcript
+        return {"parsed": clarify(request, "clarify.voice_failed")}
     result = await conversation.run(
         request,
         settings=deps.settings,
@@ -373,6 +461,76 @@ async def _decision_fallback(
     return {"decision": result}
 
 
+# --------------------------------------------------------------------------- explanation
+
+
+async def _explain(state: OrchestratorState, deps: Deps) -> Update:
+    """Agent 7 step 7: the LLM words the decision's facts; the template text is the fallback."""
+    result = state["decision"]
+    if result is None:
+        return {}
+    wording = await explain.word(
+        result.explanation_text,
+        result.facts,
+        result.language,
+        deps.llm,
+        timeout_s=explain_llm_timeout(state, deps.budgets),
+        min_s=deps.budgets.explain_min_s,
+    )
+    update: Update = {
+        "decision": replace(
+            result, explanation_text=wording.text, explanation_source=wording.source
+        )
+    }
+    if wording.warning:
+        update["warnings"] = [wording.warning]
+    return update
+
+
+async def _explain_fallback(
+    state: OrchestratorState, deps: Deps, exc: BaseException | None
+) -> Update:
+    return {}  # the decision's template text stays
+
+
+# --------------------------------------------------------------------------- spoken reply
+
+
+def wants_voice_reply(deps: Deps) -> bool:
+    return deps.voice_replies and deps.settings.voice_enabled
+
+
+async def _speak(state: OrchestratorState, deps: Deps) -> Update:
+    """The explanation as audio when the user asked for voice replies; else nothing."""
+    result = state["decision"]
+    if result is None or not wants_voice_reply(deps):
+        return {}
+    budgets = deps.budgets
+    reply = await tts.speak(
+        result.explanation_text,
+        result.language,
+        deps.tts,
+        deps.settings,
+        timeout_s=min(budgets.tts_s, total_left(state, budgets)),
+    )
+    update: Update = {"audio_url": reply.audio_url}
+    if reply.file_name and deps.redis is not None and deps.user_id:
+        try:  # for Delete my data only
+            await voice_store.remember_owner(deps.redis, deps.user_id, reply.file_name,
+                                             deps.settings)  # fmt: skip
+        except Exception as exc:  # noqa: BLE001 - Redis down: the reply is still served
+            log.warning("speak: owner not recorded: %s", exc)
+    if reply.warning:
+        update["warnings"] = [reply.warning]
+    return update
+
+
+async def _speak_fallback(
+    state: OrchestratorState, deps: Deps, exc: BaseException | None
+) -> Update:
+    return {"audio_url": None}  # text only; tts_failed comes from the NodeSpec
+
+
 # --------------------------------------------------------------------------- display fields
 
 
@@ -397,6 +555,11 @@ NODES = {
         NodeSpec("parse_form", budget("conversation_s"), "llm_parse_failed"),
         _parse_form,
         _parse_form_fallback,
+    ),
+    "listen": guarded(
+        NodeSpec("listen", listen_timeout, None),  # the fallback names its own warning
+        _listen,
+        _listen_fallback,
     ),
     "conversation": guarded(
         NodeSpec("conversation", conversation_timeout, "llm_parse_failed"),
@@ -433,9 +596,19 @@ NODES = {
         _decision,
         _decision_fallback,
     ),
+    "explain": guarded(
+        NodeSpec("explain", explain_timeout, explain.EXPLAIN_FAILED),
+        _explain,
+        _explain_fallback,
+    ),
     "display": guarded(
         NodeSpec("display", budget("display_s"), "display_fallback", optional=True),
         _display,
         _display_fallback,
+    ),
+    "speak": guarded(
+        NodeSpec("speak", speak_timeout, tts.TTS_FAILED),
+        _speak,
+        _speak_fallback,
     ),
 }

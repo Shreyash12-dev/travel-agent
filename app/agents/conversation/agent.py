@@ -4,8 +4,9 @@
     result.parsed      ParsedRequest (complete, or needs_clarification with ONE question)
     result.warnings    llm_parse_failed when the LLM failed or is not configured
 
-Week 4 scope: English text. Hindi and Marathi text is passed to the LLM as it is; ASR, translation
-and voice come in week 5 (the orchestrator answers voice with a question until then).
+Input: typed text, or what the orchestrator's listen node made of the input first (steps 1-2 of
+the guide: asr.py turns voice into text, translate.py turns Devanagari text into English with the
+place names kept). This module starts at the parse; tts.py speaks the final explanation.
 
 1. Draft: a reply to an earlier question (same request_id) loads the partial parse from Redis
    (partial.py) and the conversation so far.

@@ -12,10 +12,15 @@ warnings, timings, deadline. Four more carry results between steps:
     next_bus_rule          the next-bus rule's own reason code (not in the response: there
                            reason_code says estimate_from_schedule while no live data exists)
     error                  set when no candidate journey exists at all (status error)
+    listened               the listen node's result: what the parser reads (transcript and/or
+                           English translation) for voice and Devanagari text
+    audio_url              the spoken reply (relative signed URL), when voice replies are on
+    started                time.perf_counter() at the start; TOTAL_DEADLINE_MS counts from it
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, TypedDict
 
@@ -41,6 +46,16 @@ def merge_timings(left: dict[str, int], right: dict[str, int]) -> dict[str, int]
     return {**left, **right}
 
 
+@dataclass(frozen=True)
+class Listened:
+    """Agent 2 steps 1-2 (ASR, translation) for the parser."""
+
+    parser_text: str  # the English translation, else what the user said / typed
+    transcript: str | None  # voice only: what the ASR heard, in the user's script
+    language: str  # the spoken or written language (en, hi, mr)
+    translated: bool
+
+
 class OrchestratorState(TypedDict):
     request: PlanRequest
     parsed: ParsedRequest | None  # None until parsed; needs_clarification stops the graph
@@ -57,9 +72,14 @@ class OrchestratorState(TypedDict):
     timings: Annotated[dict[str, int], merge_timings]
     deadline: float  # time.perf_counter() value after which optional work is skipped
     error: ErrorBody | None
+    listened: Listened | None
+    audio_url: str | None
+    started: float
 
 
-def initial_state(request: PlanRequest, deadline: float) -> OrchestratorState:
+def initial_state(
+    request: PlanRequest, deadline: float, started: float | None = None
+) -> OrchestratorState:
     return OrchestratorState(
         request=request,
         parsed=None,
@@ -76,4 +96,7 @@ def initial_state(request: PlanRequest, deadline: float) -> OrchestratorState:
         timings={},
         deadline=deadline,
         error=None,
+        listened=None,
+        audio_url=None,
+        started=started if started is not None else deadline,
     )

@@ -1,27 +1,51 @@
-"""Step 7, explanation (Backend Guide section 9, Agent 7), deterministic for now.
+"""Step 7, explanation (Backend Guide section 9, Agent 7 step 7; fallback in section 12).
 
-1. Build a facts list in code: every number the user will read, with a stable key.
-2. Write the text from the facts with the templates in app/utils/i18n.py (en, hi, mr).
-The LLM writer (week 5) will get the same facts and must use only them; the template stays its
-fallback. Text in the normal case:
-    Best: Bus 125 + auto. Rs 55, about 48 min, 400 m of walking in total.
-    88% chance to arrive by 09:00.                      (only with a deadline)
-    Metro + auto was removed: Rs 120 is over your Rs 100 limit.   (the nearest miss, if any)
-When nothing passes, see explain_nothing().
+1. Facts in code: every number the user will read, with a stable key (explain_ranked,
+   explain_nothing, explain_empty), and the deterministic template text from app/utils/i18n.py
+   (en, hi, mr). Synchronous, inside decision.run. Template text in the normal case:
+       Best: Bus 125 + auto. Rs 55, about 48 min, 400 m of walking in total.
+       88% chance to arrive by 09:00.                      (only with a deadline)
+       Metro + auto was removed: Rs 120 is over your Rs 100 limit.   (the nearest miss, if any)
+   When nothing passes, see explain_nothing().
+2. Wording, word() (async; the orchestrator's explain node calls it after the decision): the LLM
+   gets the facts (prompts/explain.md, prompts/explain.schema.json) and writes 1-3 friendly
+   sentences in the user's language. check_text() accepts its text only if
+     - every number in it is a number in the facts: ASCII digits and Devanagari digits (०-९,
+       Hindi and Marathi) alike, in fact any Unicode digits, so no script slips past the check;
+       "09:00" counts as 9 and 0, "1,200" as 1200; internal IDs are not facts;
+     - it is in the right script (Devanagari for hi and mr, none for en), not empty, not too long.
+   Otherwise the template text from step 1 stays:
+       no LLM configured, deadline near, nothing to explain -> template, no warning (planned)
+       timeout, LLM error, bad answer, failed check         -> template + llm_explain_failed
+   Numbers written as words ("two") cannot be checked; the prompt forbids them.
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
+import logging
+import re
+import time
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from decimal import Decimal
+from functools import cache
+from pathlib import Path
+from typing import Any, Literal
 
 from app.agents.decision.candidate import Candidate
 from app.agents.decision.filter import Violation, total_excess
+from app.clients.llm_client import LLMClient, LLMError
 from app.schemas.common import IST, ROAD_MODES, TRANSIT_MODES, Language
 from app.schemas.journey import Journey
 from app.utils.i18n import mode_name, money, t
+
+log = logging.getLogger(__name__)
+
+EXPLAIN_FAILED = "llm_explain_failed"  # warning code: the LLM's text could not be used
 
 
 @dataclass(frozen=True)
@@ -156,3 +180,180 @@ def explain_nothing(
 
 def explain_empty(lang: Language | str) -> tuple[str, list[Fact]]:
     return t(lang, "none_found"), [Fact("status", "no_routes")]
+
+
+# --------------------------------------------------------------------------- LLM wording
+
+PROMPTS = Path(__file__).resolve().parent / "prompts"
+MAX_CHARS = 500  # the prompt asks for at most 60 words
+GRACE_S = 0.1  # our own hard limit is the LLM timeout plus this (a provider may not honour it)
+HIDDEN_SUFFIXES = (".journey_id",)  # internal IDs: never shown to the LLM, never allowed numbers
+WORDED_STATUSES = frozenset({"ok", "nothing_passed"})  # "no_routes" keeps its one-line template
+LANGUAGES: dict[str, tuple[str, str]] = {  # code -> (name, script) for the prompt
+    "en": ("English", "Latin letters"),
+    "hi": ("Hindi", "Devanagari"),
+    "mr": ("Marathi", "Devanagari"),
+}
+
+_NUMBER = re.compile(r"\d+(?:,\d+)*(?:\.\d+)?")  # \d is every Unicode digit, Devanagari too
+_DEVANAGARI = re.compile("[\u0900-\u097f]")  # the Devanagari block (hi, mr)
+
+Source = Literal["llm", "template"]
+
+
+@dataclass(frozen=True)
+class Wording:
+    """The explanation to show and where it came from."""
+
+    text: str
+    source: Source
+    warning: str | None = None  # EXPLAIN_FAILED when the template replaced a failed LLM text
+    reason: str = ""  # why the template was kept (logs and tests): no_llm, deadline, timeout...
+    llm_ms: int | None = None
+
+
+def numbers_in(text: str) -> set[Decimal]:
+    """Every number in `text`, whatever its digits: '₹७०' and 'Rs 70' both give 70.
+
+    Commas between digits are thousand separators ('1,200' -> 1200, '1,20,000' -> 120000);
+    '09:00' gives 9 and 0; '84%' gives 84.
+    """
+    out: set[Decimal] = set()
+    for match in _NUMBER.finditer(text):
+        ascii_digits = "".join(
+            str(unicodedata.decimal(ch)) if ch.isdecimal() else ch for ch in match.group()
+        )
+        out.add(Decimal(ascii_digits.replace(",", "")))
+    return out
+
+
+def render(value: Any) -> str:
+    """A fact's value as the LLM reads it: 70.0 -> '70', 55.5 -> '55.5', None -> 'unknown'."""
+    if value is None:
+        return "unknown"
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, float):
+        return str(int(value)) if value.is_integer() else f"{value:.2f}".rstrip("0").rstrip(".")
+    return str(value)
+
+
+def visible_facts(facts: Sequence[Fact]) -> list[tuple[str, str]]:
+    """(key, rendered value) for every fact the LLM may use."""
+    return [(f.key, render(f.value)) for f in facts if not f.key.endswith(HIDDEN_SUFFIXES)]
+
+
+def allowed_numbers(facts: Sequence[Fact]) -> set[Decimal]:
+    out: set[Decimal] = set()
+    for _, value in visible_facts(facts):
+        out |= numbers_in(value)
+    return out
+
+
+def check_text(text: str, facts: Sequence[Fact], lang: Language | str) -> str | None:
+    """None when the LLM's text may be shown, else what is wrong with it."""
+    body = text.strip()
+    if not body:
+        return "empty text"
+    if len(body) > MAX_CHARS:
+        return f"too long ({len(body)} characters)"
+    invented = numbers_in(body) - allowed_numbers(facts)
+    if invented:
+        return "numbers not in the facts: " + ", ".join(str(n) for n in sorted(invented))
+    wants_devanagari = str(lang) in ("hi", "mr")
+    if wants_devanagari != bool(_DEVANAGARI.search(body)):
+        return f"not written in {LANGUAGES.get(str(lang), LANGUAGES['en'])[0]}"
+    return None
+
+
+@cache
+def schema() -> dict[str, Any]:
+    loaded: dict[str, Any] = json.loads(
+        (PROMPTS / "explain.schema.json").read_text(encoding="utf-8")
+    )
+    return loaded
+
+
+@cache
+def _system_template() -> str:
+    return (PROMPTS / "explain.md").read_text(encoding="utf-8")
+
+
+def system_prompt(lang: Language | str) -> str:
+    name, script = LANGUAGES.get(str(lang), LANGUAGES["en"])
+    return _system_template().format(language_name=name, script=script)
+
+
+def user_prompt(facts: Sequence[Fact], template_text: str) -> str:
+    lines = ["Facts:", *(f"- {key}: {value}" for key, value in visible_facts(facts))]
+    lines += ["", "Plain version (same facts; write your own, friendlier wording):", template_text]
+    return "\n".join(lines)
+
+
+def _status(facts: Sequence[Fact]) -> str | None:
+    return next((str(f.value) for f in facts if f.key == "status"), None)
+
+
+async def word(
+    template_text: str,
+    facts: Sequence[Fact],
+    lang: Language | str,
+    llm: LLMClient | None,
+    *,
+    timeout_s: float,
+    min_s: float = 0.0,
+) -> Wording:
+    """The LLM's wording of `facts` if it passes check_text(), else `template_text`.
+
+    `timeout_s` is what is left for the call (LLM_TIMEOUT_MS cut by the global deadline); below
+    `min_s` the LLM is not called at all: it could not answer in time (deadline near).
+    Never raises (CLAUDE.md rule 4).
+    """
+
+    def template(reason: str, *, failed: bool = False, llm_ms: int | None = None) -> Wording:
+        if failed:
+            log.warning("explanation: LLM text not used (%s); template kept", reason)
+        else:
+            log.info("explanation: template (%s)", reason)
+        warning = EXPLAIN_FAILED if failed else None
+        return Wording(template_text, "template", warning, reason, llm_ms)
+
+    if llm is None:
+        return template("no_llm")
+    if _status(facts) not in WORDED_STATUSES:
+        return template("nothing_to_explain")
+    if timeout_s < min_s or timeout_s <= 0:
+        return template(f"deadline: {timeout_s * 1000:.0f} ms left")
+
+    started = time.perf_counter()
+    try:
+        data = await asyncio.wait_for(
+            llm.generate_json(
+                system=system_prompt(lang),
+                prompt=user_prompt(facts, template_text),
+                schema=schema(),
+                timeout_s=timeout_s,
+            ),
+            timeout_s + GRACE_S,
+        )
+    except TimeoutError:
+        return template("timeout", failed=True, llm_ms=_ms(started))
+    except LLMError as exc:
+        reason = "timeout" if exc.code == "timeout" else f"{exc.code}: {exc.message}"
+        return template(reason, failed=True, llm_ms=_ms(started))
+    except Exception as exc:  # noqa: BLE001 - any provider failure: the template, never a crash
+        return template(f"{type(exc).__name__}: {exc}", failed=True, llm_ms=_ms(started))
+
+    llm_ms = _ms(started)
+    text = data.get("text")
+    if not isinstance(text, str):
+        return template("bad_output: no text field", failed=True, llm_ms=llm_ms)
+    problem = check_text(text, facts, lang)
+    if problem is not None:
+        return template(f"check failed: {problem}", failed=True, llm_ms=llm_ms)
+    log.info("explanation: LLM text used (%d ms)", llm_ms)
+    return Wording(" ".join(text.split()), "llm", llm_ms=llm_ms)
+
+
+def _ms(started: float) -> int:
+    return int((time.perf_counter() - started) * 1000)

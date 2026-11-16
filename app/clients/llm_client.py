@@ -1,7 +1,8 @@
 """LLM client: one door to the language model (Backend Guide section 9, Agent 2 step 3).
 
-The LLM is used for exactly two things (CLAUDE.md rule 2): parsing the user's request into JSON
-(Conversation agent) and, from week 5, wording the explanation. Everything that decides stays in
+The LLM is used for language only (CLAUDE.md rule 2): parsing the user's request into JSON
+(Conversation agent), wording the explanation, and by default transcribing voice and translating
+Hindi / Marathi (app/agents/conversation/asr.py, translate.py). Everything that decides stays in
 code.
 
     llm = make_llm_client(settings)          # None when no key is set: callers use their fallback
@@ -108,6 +109,14 @@ class GeminiClient:
     async def generate_json(
         self, *, system: str, prompt: str, schema: dict[str, Any], timeout_s: float
     ) -> dict[str, Any]:
+        return await self.generate_json_from(
+            system=system, contents=prompt, schema=schema, timeout_s=timeout_s
+        )
+
+    async def generate_json_from(
+        self, *, system: str, contents: Any, schema: dict[str, Any], timeout_s: float
+    ) -> dict[str, Any]:
+        """generate_json() with any Gemini contents, e.g. [audio Part, text] for transcription."""
         from google.genai import errors, types
 
         thinking = (
@@ -126,7 +135,7 @@ class GeminiClient:
         try:
             response = await asyncio.wait_for(
                 self._client.aio.models.generate_content(
-                    model=self.model, contents=prompt, config=config
+                    model=self.model, contents=contents, config=config
                 ),
                 timeout_s,
             )

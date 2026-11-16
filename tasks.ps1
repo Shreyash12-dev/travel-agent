@@ -1,12 +1,12 @@
 # PowerShell task runner (Windows equivalent of the Makefile).
-# Usage: .\tasks.ps1 <task>    tasks: run, test, lint, check, schemas, seed, demo, migrate, makemigration
+# Usage: .\tasks.ps1 <task>    tasks: run, worker, jobs, test, lint, check, schemas, seed, demo, migrate, makemigration
 #
 # Smart App Control blocks the .exe launchers inside .venv (pip.exe, pytest.exe, uvicorn.exe ...),
 # so every tool is run as a module through the venv's python.exe: python -m <tool>.
 
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("run", "test", "lint", "check", "schemas", "seed", "demo", "install", "migrate", "makemigration")]
+    [ValidateSet("run", "worker", "jobs", "test", "lint", "check", "schemas", "seed", "demo", "install", "migrate", "makemigration")]
     [string]$Task = "check"
 )
 
@@ -25,6 +25,8 @@ function Invoke-Step([string]$Label, [string[]]$Arguments) {
 switch ($Task) {
     "install" { Invoke-Step "pip install" @("-m", "pip", "install", "-r", "requirements.txt") }
     "run"     { Invoke-Step "uvicorn" @("-m", "uvicorn", "app.main:app", "--reload", "--port", "8000") }
+    "worker"  { Invoke-Step "arq worker" @("-m", "app.worker") }
+    "jobs"    { Invoke-Step "retention jobs once" @("-m", "app.worker", "--once") }
     "test"    { Invoke-Step "pytest" @("-m", "pytest", "-q") }
     "lint" {
         Invoke-Step "ruff check" @("-m", "ruff", "check", ".")

@@ -35,10 +35,10 @@ FINAL_SCHEMA = ROOT / "contracts" / "agents" / "final_response.json"
 
 GENEROUS = Budgets(
     conversation_s=10, route_planner_s=10, last_mile_scoring_s=10, next_bus_s=10, decision_s=10,
-    display_s=10, deadline_s=60,
+    display_s=10, deadline_s=60, total_s=120,
 )  # fmt: skip
 GRAPH_NODES = {"parse_form", "route_planner", "last_mile", "transit_scoring", "finish_scoring",
-               "next_bus_what_if", "decision", "display"}  # fmt: skip
+               "next_bus_what_if", "decision", "explain", "display", "speak"}  # fmt: skip
 
 
 # --------------------------------------------------------------------------- helpers
@@ -201,6 +201,48 @@ async def test_timings_cover_every_node_on_the_path(caplog: pytest.LogCaptureFix
         assert f"'{node}':" in line
 
 
+# --------------------------------------------------------------------------- explanation
+
+
+async def test_the_llm_words_the_explanation_of_a_form_request() -> None:
+    from tests.unit.test_conversation import FakeLLM
+
+    llm = FakeLLM({"text": "Bus 125 is your best choice today."})
+    d = deps()
+    d.llm = llm
+    response = await run(form_request(), deps=d)
+
+    assert response.explanation_text == "Bus 125 is your best choice today."
+    assert "llm_explain_failed" not in response.warnings
+    assert "- best.label: " in llm.calls[0]["prompt"]
+    assert_contract(response)
+
+
+async def test_an_invented_number_gives_the_template_and_a_warning() -> None:
+    from tests.unit.test_conversation import FakeLLM
+
+    plain = await run(form_request(), deps=deps())  # no LLM: the template text
+    d = deps()
+    d.llm = FakeLLM({"text": "Bus 125 costs Rs 9999."})
+    response = await run(form_request(), deps=d)
+
+    assert response.explanation_text == plain.explanation_text
+    assert "llm_explain_failed" in response.warnings
+    assert "llm_explain_failed" not in plain.warnings
+
+
+async def test_near_the_deadline_the_explanation_llm_is_skipped_quietly() -> None:
+    from tests.unit.test_conversation import FakeLLM
+
+    llm = FakeLLM({"text": "unused"})
+    d = deps(budgets=Budgets(**{**GENEROUS.__dict__, "deadline_s": 0.0}))
+    d.llm = llm
+    response = await run(form_request(), deps=d)
+
+    assert response.status == "ok" and response.explanation_text
+    assert llm.calls == [] and "llm_explain_failed" not in response.warnings
+
+
 # --------------------------------------------------------------------------- fatal: no candidate
 
 
@@ -283,14 +325,16 @@ def text_request(text: str, **extra: Any) -> PlanRequest:
 async def test_text_request_is_parsed_by_the_conversation_agent_and_planned() -> None:
     from tests.unit.test_conversation import FakeGazetteer, FakeLLM, said
 
-    llm = FakeLLM(said("Hinjewadi Phase 1", "Swargate", max_cost=100, walk="high"))
+    parse = said("Hinjewadi Phase 1", "Swargate", max_cost=100, walk="high")
+    llm = FakeLLM(parse, {"text": "Take the bus: it fits your budget."})
     d = deps()
     d.llm, d.place_search = llm, FakeGazetteer()
     response = await run(text_request("Hinjewadi Phase 1 to Swargate, I have Rs 100"), deps=d)
 
     assert response.status == "ok" and response.recommendations
     assert "llm_parse_failed" not in response.warnings
-    assert len(llm.calls) == 1
+    assert len(llm.calls) == 2  # the parse, then the explanation
+    assert response.explanation_text == "Take the bus: it fits your budget."
     assert_contract(response)
 
 
@@ -308,16 +352,159 @@ async def test_text_request_with_a_missing_place_asks_one_question() -> None:
     assert_contract(response)
 
 
-async def test_voice_asks_to_type_until_week_5() -> None:
-    request = PlanRequest.model_validate(
+# --------------------------------------------------------------------------- voice and languages
+
+
+def voice_deps(tmp_path: Path, budgets: Budgets = GENEROUS, **fields: Any) -> Deps:
+    from tests.unit.test_conversation import FakeGazetteer
+
+    d = deps(budgets=budgets)
+    d.settings = Settings(_env_file=None, voice_enabled=True, voice_dir=str(tmp_path))
+    d.place_search = FakeGazetteer()
+    for name, value in fields.items():
+        setattr(d, name, value)
+    return d
+
+
+def voice_request(d: Deps, lang: str = "mr") -> PlanRequest:
+    from tests.unit.test_language_services import uploaded
+
+    return PlanRequest.model_validate(
         {"request_id": "r_voice01", "input_type": "voice", "now": ts("08:15"),
-         "audio_url": "https://example.test/a.wav", "language_hint": "en"}
+         "audio_url": uploaded(d.settings), "language_hint": lang}
     )  # fmt: skip
-    response = await run(request, deps=deps())
-    assert response.status == "clarify"
+
+
+async def test_a_voice_note_is_transcribed_and_planned(tmp_path: Path) -> None:
+    from tests.unit.test_conversation import FakeLLM, said
+    from tests.unit.test_language_services import FakeASR, FakeTranslator, transcript
+
+    english = "I want to go from Hinjewadi Phase 1 to Swargate within Rs 100"
+    fake_asr = FakeASR(transcript("मला हिंजवडी फेज 1 पासून स्वारगेटला जायचं आहे, शंभर रुपयांत",
+                                  english=english))  # fmt: skip
+    translator = FakeTranslator("unused")
+    llm = FakeLLM(said("Hinjewadi Phase 1", "Swargate", max_cost=100), {"text": "बस घ्या."})
+    d = voice_deps(tmp_path, asr=fake_asr, translator=translator, llm=llm)
+    response = await run(voice_request(d), deps=d)
+
+    assert response.status == "ok" and response.recommendations
+    assert fake_asr.calls[0]["hint"] == "mr"
+    assert llm.calls[0]["prompt"] == f"User: {english}"  # the ASR's English, place names kept
+    assert translator.calls == []  # no second translation
+    assert not {"asr_failed", "translate_failed"} & set(response.warnings)
+    assert response.language == "mr"
+    assert_contract(response)
+
+
+@pytest.mark.parametrize("problem", ["low_confidence", "no_asr", "asr_error"])
+async def test_a_voice_note_that_is_not_understood_asks_to_type(
+    tmp_path: Path, problem: str
+) -> None:
+    from app.clients.service_errors import ServiceError
+    from tests.unit.test_language_services import FakeASR, transcript
+
+    answers = {"low_confidence": FakeASR(transcript("...", confidence=0.1)), "no_asr": None,
+               "asr_error": FakeASR(ServiceError("unavailable", "HTTP 503"))}  # fmt: skip
+    otp = fixture_otp()
+    d = voice_deps(tmp_path, asr=answers[problem])
+    d.otp = otp.client()
+    response = await run(voice_request(d), deps=d)
+
+    assert response.status == "clarify" and "asr_failed" in response.warnings
     assert response.clarification_question == (
-        "I cannot understand spoken trips yet. Please type your trip or use the trip form."
+        "माफ करा, मला नीट ऐकू आले नाही. कृपया तुमचा प्रवास लिहा, उदा.: हिंजवडीहून COEP."
     )
+    assert otp.calls == []
+    assert_contract(response)
+
+
+async def test_hindi_text_is_translated_before_the_parse(tmp_path: Path) -> None:
+    from tests.unit.test_conversation import FakeLLM, said
+    from tests.unit.test_language_services import FakeTranslator
+
+    english = "From Hinjewadi Phase 1 to Swargate, I have Rs 100"
+    translator = FakeTranslator(english)
+    llm = FakeLLM(said("Hinjewadi Phase 1", "Swargate", max_cost=100), {"text": "बस लीजिए।"})
+    d = voice_deps(tmp_path, translator=translator, llm=llm)
+    text = "हिंजवडी फेज 1 से स्वारगेट, मेरे पास सौ रुपये हैं"
+    response = await run(text_request(text, language_hint="hi"), deps=d)
+
+    assert response.status == "ok" and response.language == "hi"
+    assert translator.calls[0]["source"] == "hi"
+    assert llm.calls[0]["prompt"] == f"User: {english}"
+    assert "translate_failed" not in response.warnings
+
+
+async def test_a_failed_translation_parses_the_original_text(tmp_path: Path) -> None:
+    from app.clients.service_errors import ServiceError
+    from tests.unit.test_conversation import FakeLLM, said
+    from tests.unit.test_language_services import FakeTranslator
+
+    llm = FakeLLM(said("Hinjewadi Phase 1", "Swargate"), {"text": "बस लीजिए।"})
+    d = voice_deps(tmp_path, translator=FakeTranslator(ServiceError("timeout", "slow")), llm=llm)
+    text = "हिंजवडी फेज 1 से स्वारगेट"
+    response = await run(text_request(text, language_hint="hi"), deps=d)
+
+    assert response.status == "ok" and "translate_failed" in response.warnings
+    assert llm.calls[0]["prompt"] == f"User: {text}"
+
+
+async def test_the_planning_budget_starts_after_listening(tmp_path: Path) -> None:
+    """A 1.2 s transcription must not use up the 1 s planning deadline: nothing is skipped."""
+    from tests.unit.test_conversation import FakeLLM, said
+    from tests.unit.test_language_services import FakeASR, transcript
+
+    budgets = Budgets(**{**GENEROUS.__dict__, "deadline_s": 1.0})
+    slow_asr = FakeASR(transcript("Hinjewadi Phase 1 to Swargate", "en"), delay_s=1.2)
+    d = voice_deps(tmp_path, budgets, asr=slow_asr,
+                   llm=FakeLLM(said("Hinjewadi Phase 1", "Swargate")))  # fmt: skip
+    response = await run(voice_request(d, "en"), deps=d)
+
+    assert response.status == "ok"
+    assert not {"next_bus_fallback", "display_fallback"} & set(response.warnings)
+
+
+async def test_voice_replies_come_back_as_a_signed_audio_url(tmp_path: Path) -> None:
+    from app.clients.tts_client import Speech
+    from app.data import voice_store
+    from tests.unit.test_language_services import MP3, FakeTTS
+
+    fake_tts = FakeTTS(Speech(MP3, "mp3"))
+    d = voice_deps(tmp_path, tts=fake_tts, voice_replies=True)
+    response = await run(form_request(), deps=d)
+
+    assert response.audio_url is not None
+    assert response.audio_url.startswith("/v1/voice/files/v_r_")
+    assert fake_tts.calls[0]["text"] == response.explanation_text.replace(" + ", " and ")
+    name = response.audio_url.removeprefix(voice_store.FILES_PATH).split("?")[0]
+    assert voice_store.path_of(name, d.settings) is not None
+    assert "tts_failed" not in response.warnings
+    assert_contract(response)
+
+
+async def test_a_failed_voice_reply_is_text_only(tmp_path: Path) -> None:
+    from app.clients.service_errors import ServiceError
+    from tests.unit.test_language_services import FakeTTS
+
+    d = voice_deps(tmp_path, tts=FakeTTS(ServiceError("timeout", "gTTS")), voice_replies=True)
+    response = await run(form_request(), deps=d)
+
+    assert response.status == "ok" and response.explanation_text
+    assert response.audio_url is None and "tts_failed" in response.warnings
+
+
+async def test_no_voice_reply_unless_the_user_asked_and_voice_is_on(tmp_path: Path) -> None:
+    from app.clients.tts_client import Speech
+    from tests.unit.test_language_services import MP3, FakeTTS
+
+    fake_tts = FakeTTS(Speech(MP3, "mp3"))
+    not_asked = voice_deps(tmp_path, tts=fake_tts)
+    switched_off = voice_deps(tmp_path, tts=fake_tts, voice_replies=True)
+    switched_off.settings = Settings(_env_file=None, voice_enabled=False)
+    for d in (not_asked, switched_off):
+        response = await run(form_request(), deps=d)
+        assert response.audio_url is None and "tts_failed" not in response.warnings
+    assert fake_tts.calls == []
 
 
 async def test_a_crashing_conversation_agent_falls_back_to_one_question(
@@ -423,3 +610,42 @@ async def test_an_unexpected_crash_still_answers_in_the_response_format(
     response = await run(form_request(), deps=deps())
     assert response.status == "error"
     assert response.error is not None and response.error.code == "internal_error"
+
+
+class SetRedis:
+    """The few Redis set commands voice_store's owner record uses."""
+
+    def __init__(self) -> None:
+        self.sets: dict[str, set[str]] = {}
+        self.ttl: dict[str, int] = {}
+
+    async def sadd(self, key: str, *values: str) -> int:
+        self.sets.setdefault(key, set()).update(values)
+        return len(values)
+
+    async def expire(self, key: str, seconds: int) -> bool:
+        self.ttl[key] = seconds
+        return True
+
+    async def smembers(self, key: str) -> set[str]:
+        return set(self.sets.get(key, set()))
+
+    async def delete(self, *keys: str) -> int:
+        return sum(self.sets.pop(k, None) is not None for k in keys)
+
+
+async def test_a_spoken_reply_is_recorded_for_delete_my_data(tmp_path: Path) -> None:
+    from app.clients.tts_client import Speech
+    from app.data import voice_store
+    from tests.unit.test_language_services import MP3, FakeTTS
+
+    redis = SetRedis()
+    d = voice_deps(tmp_path, tts=FakeTTS(Speech(MP3, "mp3")), voice_replies=True, user_id="u_1")
+    d.redis = redis  # type: ignore[assignment]
+    response = await run(form_request(), deps=d)
+
+    name = (response.audio_url or "").removeprefix(voice_store.FILES_PATH).split("?")[0]
+    assert redis.sets["voice_owner:u_1"] == {name}
+    assert redis.ttl["voice_owner:u_1"] == 24 * 3600
+    assert await voice_store.delete_owned(redis, "u_1", d.settings) == 1
+    assert voice_store.path_of(name, d.settings) is None

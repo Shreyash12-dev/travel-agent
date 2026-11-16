@@ -16,7 +16,7 @@ warn_unreachable = true
 exclude = '^(.venv|routing|models_cache|frontend)/'
 
 [[tool.mypy.overrides]]
-module = ["jsonschema", "jsonschema.*"]
+module = ["jsonschema", "jsonschema.*", "gtts", "gtts.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

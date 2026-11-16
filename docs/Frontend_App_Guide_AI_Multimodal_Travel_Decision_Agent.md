@@ -245,6 +245,10 @@ If the user moves one slider, scale the others so the total stays 1. If the user
 | warnings has live_bus_missing                                                             | Schedule based tag on next-bus advice                                          |
 | warnings has traffic_unavailable                                                          | Tag Estimate on auto and cab times                                             |
 | warnings has llm_parse_failed                                                             | Banner: We could not fully understand. Please check the chips                  |
+| warnings has llm_explain_failed                                                           | Nothing visible: explanation_text is the plain template text in the user's language. Debug log only |
+| warnings has asr_failed                                                                   | Comes with status clarify: show the question in ClarifyBubble and switch to the text tab. No banner |
+| warnings has translate_failed                                                             | Nothing visible (the request was parsed in Hindi or Marathi directly). Debug log only |
+| warnings has tts_failed                                                                   | No speaker button this time (audio_url is null); small note "Voice reply unavailable" |
 | Unknown warning code                                                                      | Generic banner, code written to the debug log only                             |
 | status = clarify                                                                          | ClarifyBubble in S05, one question only                                        |
 | status = error or HTTP 5xx or no answer in 6 s                                            | Error state with Retry (same request_id) and Use sliders instead               |

@@ -1,4 +1,4 @@
-"""Agent 7, Decision and explanation (Backend Guide section 9; Document 2). No LLM yet.
+"""Agent 7, Decision and explanation (Backend Guide section 9; Document 2).
 
     run(scored_journeys, journeys, parsed_request) -> DecisionResult
 
@@ -7,7 +7,9 @@
 3-5. ranker.py normalise, score with the user's weights, rank, then one /predict/rank call
                (the stub keeps the order)
 6. ranker.py   reason codes per journey (cheapest, fastest, low_walk, ...)
-7. explain.py  facts in code -> template text in en / hi / mr
+7. explain.py  facts in code -> template text in en / hi / mr. The LLM's wording of the same
+               facts (explain.word, async) is added afterwards by the orchestrator's explain
+               node, outside this synchronous run and its 300 ms budget
 8. nothing passes: the CLOSEST_OPTIONS journeys with the smallest total violation are returned,
    closest first, and the failed limit is named ("Cheapest route is Rs 120, over your Rs 100
    limit"); they are flagged with nothing_passed and left out of `removed`.
@@ -55,6 +57,7 @@ class DecisionResult:
     notice: str | None = None  # the named failed limit when nothing passed
     rank_model_version: str | None = None
     pareto_dropped: list[tuple[str, str]] = field(default_factory=list)  # (dropped, by)
+    explanation_source: explain.Source = "template"  # "llm" once explain.word() was used
 
 
 def _candidates(scored: Sequence[ScoredJourney], journeys: Sequence[Journey]) -> list[Candidate]:
