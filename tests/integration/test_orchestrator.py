@@ -274,20 +274,66 @@ async def test_outside_the_service_area_keeps_the_planners_error() -> None:
 # --------------------------------------------------------------------------- clarify
 
 
-async def test_text_request_goes_to_the_conversation_placeholder_and_asks() -> None:
+def text_request(text: str, **extra: Any) -> PlanRequest:
+    body = {"request_id": "r_text01", "input_type": "text", "now": ts("08:15"), "text": text,
+            "language_hint": "en", **extra}  # fmt: skip
+    return PlanRequest.model_validate(body)
+
+
+async def test_text_request_is_parsed_by_the_conversation_agent_and_planned() -> None:
+    from tests.unit.test_conversation import FakeGazetteer, FakeLLM, said
+
+    llm = FakeLLM(said("Hinjewadi Phase 1", "Swargate", max_cost=100, walk="high"))
+    d = deps()
+    d.llm, d.place_search = llm, FakeGazetteer()
+    response = await run(text_request("Hinjewadi Phase 1 to Swargate, I have Rs 100"), deps=d)
+
+    assert response.status == "ok" and response.recommendations
+    assert "llm_parse_failed" not in response.warnings
+    assert len(llm.calls) == 1
+    assert_contract(response)
+
+
+async def test_text_request_with_a_missing_place_asks_one_question() -> None:
     otp = fixture_otp()
-    request = PlanRequest.model_validate(
-        {"request_id": "r_text01", "input_type": "text", "now": ts("08:15"),
-         "text": "college by 9, Rs 100", "language_hint": "mr"}
-    )  # fmt: skip
-    response = await run(request, deps=deps(otp))
+    request = text_request("college by 9, Rs 100", language_hint="mr")
+    response = await run(request, deps=deps(otp))  # no LLM configured: the no-LLM fallback
 
     assert response.status == "clarify"
     assert response.language == "mr"
     assert response.clarification_question
+    assert "llm_parse_failed" in response.warnings
     assert response.recommendations == []
     assert otp.calls == []  # stopped before the route planner
     assert_contract(response)
+
+
+async def test_voice_asks_to_type_until_week_5() -> None:
+    request = PlanRequest.model_validate(
+        {"request_id": "r_voice01", "input_type": "voice", "now": ts("08:15"),
+         "audio_url": "https://example.test/a.wav", "language_hint": "en"}
+    )  # fmt: skip
+    response = await run(request, deps=deps())
+    assert response.status == "clarify"
+    assert response.clarification_question == (
+        "I cannot understand spoken trips yet. Please type your trip or use the trip form."
+    )
+
+
+async def test_a_crashing_conversation_agent_falls_back_to_one_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.agents import conversation
+
+    async def crash(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("conversation bug")
+
+    monkeypatch.setattr(conversation, "run", crash)
+    response = await run(text_request("from Hinjewadi Phase 1 to Swargate"), deps=deps())
+    assert response.status == "clarify" and "llm_parse_failed" in response.warnings
+    assert response.clarification_question == (
+        "Sorry, I did not understand. Please say it like: from Hinjewadi to COEP."
+    )
 
 
 # --------------------------------------------------------------------------- fallbacks

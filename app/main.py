@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -19,12 +20,22 @@ from app.api import (
     routes_voice,
 )
 from app.clients.geocoder_client import GeocoderClient
+from app.clients.llm_client import LLMClient, make_llm_client
 from app.clients.model_client import ModelClient
 from app.clients.routing_client import RoutingClient
 from app.core.config import Settings, get_settings
 from app.core.errors import register_error_handlers
 from app.core.logging import RequestIdMiddleware, setup_logging
 from app.data import cache, db
+
+
+def _llm(cfg: Settings) -> LLMClient | None:
+    """The LLM client for text requests; None (no-LLM fallback, logged) when it cannot be built."""
+    try:
+        return make_llm_client(cfg)
+    except Exception as exc:  # noqa: BLE001 - a bad LLM setting must not stop the API
+        logging.getLogger(__name__).error("LLM client not available: %s", exc)
+        return None
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -46,6 +57,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # OTP and ML clients live as long as the app (connection pools; POST /v1/plan)
         app.state.otp = RoutingClient(settings=cfg)
         app.state.models = ModelClient(settings=cfg)
+        app.state.llm = _llm(cfg)
         # One query in the background so the first user does not pay OTP's cold start (R3)
         app.state.otp_warm_up = asyncio.create_task(app.state.otp.warm_up())
         try:

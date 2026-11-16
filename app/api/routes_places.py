@@ -14,14 +14,13 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
 
 from app.api.deps import CurrentUser, RedisDep, SessionDep, SettingsDep
-from app.clients.geocoder_client import GeocoderClient, GeocodeResult
+from app.clients.geocoder_client import GeocoderClient, search_cached
 from app.core.errors import AppError
 from app.data import gazetteer
 from app.schemas.common import City, Language
@@ -41,36 +40,6 @@ def get_geocoder(request: Request) -> GeocoderClient | None:
 
 
 GeocoderDep = Annotated[GeocoderClient | None, Depends(get_geocoder)]
-
-
-def cache_key(query: str, city: City | None, lang: Language) -> str:
-    return f"geocode:{city.value if city else 'any'}:{lang.value}:{gazetteer.normalise(query)}"
-
-
-async def geocode_cached(
-    redis: RedisDep,
-    geocoder: GeocoderClient,
-    query: str,
-    city: City | None,
-    lang: Language,
-    ttl_s: int,
-) -> list[GeocodeResult]:
-    """Redis first, then the geocoder; Redis problems only cost the cache (fail open)."""
-    key = cache_key(query, city, lang)
-    try:
-        cached = await redis.get(key)
-    except Exception as exc:  # noqa: BLE001 - cache outage must not break search
-        log.warning("geocode cache read failed: %s", exc)
-        cached = None
-    if cached is not None:
-        return [GeocodeResult(**row) for row in json.loads(cached)]
-
-    results = await geocoder.search(query, city=city, lang=lang.value)
-    try:  # empty answers are cached too, so a nonsense query is not sent again for 24 h
-        await redis.set(key, json.dumps([r.as_dict() for r in results]), ex=ttl_s)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("geocode cache write failed: %s", exc)
-    return results
 
 
 @router.get("/suggest", response_model=PlacesSuggestResponse, response_model_exclude_none=True)
@@ -106,7 +75,7 @@ async def suggest(
         for h in hits
     ]
     if not suggestions and settings.geocoder_enabled and geocoder is not None:
-        results = await geocode_cached(redis, geocoder, q, city, lang, settings.geocode_cache_ttl_s)
+        results = await search_cached(redis, geocoder, q, city, lang, settings.geocode_cache_ttl_s)
         suggestions = [
             PlaceSuggestion(
                 name=r.name, lat=r.lat, lon=r.lon, kind=r.kind, city=City(r.city), source="geocoder"

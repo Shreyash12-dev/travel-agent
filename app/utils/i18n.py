@@ -46,6 +46,19 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "error.routing_unavailable": "The route planner is not responding. Please retry in "
         "a moment.",
         "clarify.check_form": "Please check the start and destination in the trip form.",
+        "clarify.voice_not_ready": "I cannot understand spoken trips yet. Please type your "
+        "trip or use the trip form.",
+        "clarify.need_origin": "Where are you starting from?",
+        "clarify.need_destination": "Where do you want to go?",
+        "clarify.need_both": "Where are you going from and to? For example: from Hinjewadi to "
+        "COEP.",
+        "clarify.place_not_found": "I could not find {place}. Which area or landmark is it near?",
+        "clarify.place_ambiguous": "Did you mean {a} or {b}?",
+        "clarify.personal_place": 'Which place is "{place}"? Please tell me its name or area.',
+        "clarify.llm_failed": "Sorry, I did not understand. Please say it like: from Hinjewadi "
+        "to COEP.",
+        "clarify.same_place": "Your start and destination are both {place}. Where do you want "
+        "to go?",
         "join": "; ",
     },
     "hi": {
@@ -75,6 +88,17 @@ TEMPLATES: dict[str, dict[str, str]] = {
         ),
         "error.routing_unavailable": "रूट प्लानर जवाब नहीं दे रहा है। कृपया थोड़ी देर में फिर कोशिश करें।",
         "clarify.check_form": "कृपया यात्रा फ़ॉर्म में शुरुआत और मंज़िल जाँच लें।",
+        "clarify.voice_not_ready": (
+            "मैं अभी बोले गए अनुरोध नहीं समझ सकता। कृपया यात्रा लिखें या फ़ॉर्म इस्तेमाल करें।"
+        ),
+        "clarify.need_origin": "आप कहाँ से शुरू कर रहे हैं?",
+        "clarify.need_destination": "आप कहाँ जाना चाहते हैं?",
+        "clarify.need_both": "आप कहाँ से कहाँ जा रहे हैं? जैसे: हिंजवडी से COEP।",
+        "clarify.place_not_found": "मुझे {place} नहीं मिला। यह किस इलाके या जगह के पास है?",
+        "clarify.place_ambiguous": "क्या आपका मतलब {a} है या {b}?",
+        "clarify.personal_place": '"{place}" कौन सी जगह है? कृपया उसका नाम या इलाका बताएँ।',
+        "clarify.llm_failed": "माफ़ कीजिए, मैं समझ नहीं पाया। कृपया ऐसे लिखें: हिंजवडी से COEP।",
+        "clarify.same_place": "शुरुआत और मंज़िल दोनों {place} हैं। आप कहाँ जाना चाहते हैं?",
         "join": "; ",
     },
     "mr": {
@@ -106,6 +130,17 @@ TEMPLATES: dict[str, dict[str, str]] = {
         ),
         "error.routing_unavailable": "मार्ग नियोजक प्रतिसाद देत नाही. कृपया थोड्या वेळाने पुन्हा प्रयत्न करा.",
         "clarify.check_form": "कृपया प्रवास फॉर्ममधील सुरुवात आणि ठिकाण तपासा.",
+        "clarify.voice_not_ready": (
+            "मला अजून बोललेल्या विनंत्या समजत नाहीत. कृपया प्रवास लिहा किंवा फॉर्म वापरा."
+        ),
+        "clarify.need_origin": "तुम्ही कुठून निघत आहात?",
+        "clarify.need_destination": "तुम्हाला कुठे जायचे आहे?",
+        "clarify.need_both": "तुम्ही कुठून कुठे जात आहात? उदा.: हिंजवडीहून COEP.",
+        "clarify.place_not_found": "मला {place} सापडले नाही. ते कोणत्या भागाजवळ किंवा ठिकाणाजवळ आहे?",
+        "clarify.place_ambiguous": "तुम्हाला {a} म्हणायचे आहे की {b}?",
+        "clarify.personal_place": '"{place}" म्हणजे कोणते ठिकाण? कृपया त्याचे नाव किंवा भाग सांगा.',
+        "clarify.llm_failed": "माफ करा, मला समजले नाही. कृपया असे लिहा: हिंजवडीहून COEP.",
+        "clarify.same_place": "सुरुवात आणि ठिकाण दोन्ही {place} आहेत. तुम्हाला कुठे जायचे आहे?",
         "join": "; ",
     },
 }

@@ -19,6 +19,7 @@ arq>=0.26                    # background jobs on Redis
 
 # --- Outside calls and contracts ---
 httpx>=0.27
+google-genai>=1.30           # Gemini SDK (LLM_PROVIDER=gemini): request parsing; 3.3.0 tested
 jsonschema>=4.23
 PyJWT>=2.9
 

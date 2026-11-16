@@ -34,7 +34,7 @@ Audit of the code against **Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md
 | app/core/timing.py | Partial | Lives in `app/agents/orchestrator/timing.py` instead |
 | app/schemas/ request, journey, scoring, response, common | Done | Plus user.py |
 | app/agents/orchestrator/ graph.py, state.py | Done | Plus timing.py, nodes.py, deps.py, form.py, display.py, response.py, _compat.py |
-| app/agents/conversation/ agent, parser, asr, translate, tts, geocode, prompts/ | Later (wk 4–5) | Only `__init__.py` and an empty prompts/ |
+| app/agents/conversation/ agent, parser, asr, translate, tts, geocode, prompts/ | Partial | Done (2026-11-16): agent, parser, evidence, geocode, weights, partial, prompts/ (English text). asr, translate, tts wk 5 |
 | app/agents/route_planner/ agent.py, dedupe.py | Done | Plus convert.py, select.py |
 | app/agents/route_planner/otp_client.py | Partial | Is `app/clients/routing_client.py` (follows the "outside calls in clients/" rule) |
 | app/agents/last_mile/ agent, walking, accessibility | Done | |
@@ -45,7 +45,7 @@ Audit of the code against **Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md
 | app/agents/monitoring/ feedback_store.py | Done | |
 | app/agents/monitoring/ agent.py, alerts.py | Later (wk 5–6) | |
 | app/clients/ model_client, routing_client, weather_client | Done | weather_client is a stub that always returns "unknown" |
-| app/clients/ traffic_client, llm_client | Later (wk 4–6) | |
+| app/clients/ traffic_client, llm_client | Partial | llm_client Done (2026-11-16) (Gemini, google-genai, LLMClient interface); traffic_client later |
 | app/stubs/ crowd, delay, eta, safety, lastmile, fare, rank | Done | All 7 |
 | app/data/ cache, db, gazetteer, headways | Done | Plus models.py, voice_store.py, plans.py, migrations/ |
 | app/data/holidays.py | Partial | holidays_events is read in scoring/context.py; no loader |
@@ -108,7 +108,7 @@ All 26 guide keys are in both places with the same defaults (MODEL_BASE_URL now 
 | crowd:{route}:{stop}:{hour}:{daytype} (1 h) | Later (wk 6+) | No caching yet |
 | safety:{entity}:{hour} (6 h) | Later (wk 6+) | |
 | weather:{city}:{hour} (1 h) | Later | No weather client |
-| partial:{request_id} (10 min) | Later (wk 4) | Clarify returns without saving the partial parse |
+| partial:{request_id} (10 min) | Done (2026-11-16) | Draft of a clarify (texts, places, parse), merged when the answer comes |
 | journeys:{request_id} (2 h) | Partial | Replaced by plan_results in Postgres (24 h) |
 | geocode:{normalised_query} (24 h) | Done | Key is `geocode:{city}:{lang}:{query}`, TTL from GEOCODE_CACHE_TTL_S |
 | rate:{user_id}:{minute} | Done | 60 s expiry; fails open if Redis is down |
@@ -148,7 +148,7 @@ All 26 guide keys are in both places with the same defaults (MODEL_BASE_URL now 
 | 4. Store plan_requests, plan_results, model_call_log | Done | One transaction; a DB failure is logged, the response is still returned |
 | 5. Return FinalResponse with latency_ms | Done | |
 | Input types: form (O1) with slider weights | Done | e2e and route tests |
-| Input types: text and voice | Partial | Accepted, but the Conversation placeholder always answers `clarify` (wk 4) |
+| Input types: text and voice | Partial | Text parsed by the Conversation agent; voice asks to type until wk 5 |
 | Display enrichment (O3) | Partial | stop_name/lat/lon/route_short_name from tables. The polyline is straight lines between stops; the guide says "from OTP" (leg geometry is not requested) |
 
 | Cross-cutting | Status | Note |
@@ -173,9 +173,9 @@ All 26 guide keys are in both places with the same defaults (MODEL_BASE_URL now 
 | Item | Status | Note |
 |---|---|---|
 | State keys request … deadline | Done | Plus transit_scores and error |
-| 1. Start: form built in code; text/voice to Conversation | Done | Conversation is a placeholder (asks the user to use the form) |
+| 1. Start: form built in code; text/voice to Conversation | Done | Text: Conversation agent; voice: a question until wk 5 |
 | 2. Clarify: return status clarify | Done | |
-| 2. Clarify: save partial parse in Redis, merge the answer | Later (wk 4) | |
+| 2. Clarify: save partial parse in Redis, merge the answer | Done (2026-11-16) | |
 | 3. Route planner | Done | |
 | 4. Parallel fork: Last-mile ‖ transit scoring (crowd + delay) | Done | Answers reused by finish_scoring (tested: one crowd call per request) |
 | 5. Finish scoring (fare, eta, safety, aggregate) | Done | |
@@ -192,18 +192,18 @@ All 26 guide keys are in both places with the same defaults (MODEL_BASE_URL now 
 
 **Agent 1 Orchestrator:** Done (see section 8).
 
-**Agent 2 Conversation and constraint: Later (wk 4–5)**
+**Agent 2 Conversation and constraint: Partial (English text done 2026-11-16; voice, Hindi/Marathi wk 5)**
 
 | Step | Status | Note |
 |---|---|---|
 | 1. ASR for voice | Later (wk 5) | Voice upload and storage done |
 | 2. Translate keeping place names | Later (wk 5) | |
-| 3. LLM with JSON schema, Pydantic validation | Later (wk 4) | No llm_client |
-| 4. Resolve places (gazetteer trigram, geocoder, landmarks) | Partial | The gazetteer search and geocoder client exist (used by /places/suggest), not yet by a parser |
-| 5. Soft wishes → weights; saved defaults; night profile | Partial | Done for form input (`orchestrator/form.py`); nothing for text yet |
-| 6. Hard limits never invented; min_p_on_time only with arrive_by | Partial | min_p_on_time rule done for form input; no number check for text yet |
-| 7. Missing origin/destination → one question | Later (wk 4) | The placeholder always asks |
-| 8. Confidence | Partial | 1.0 for form input |
+| 3. LLM with JSON schema, Pydantic validation | Done (2026-11-16) | Gemini 3.5 Flash-Lite, response_json_schema; median ~1.4 s from Pune (see LLM_TIMEOUT_MS) |
+| 4. Resolve places (gazetteer trigram, geocoder, landmarks) | Done (2026-11-16) | Exact / fuzzy / ambiguous -> question; landmark words dropped; personal places asked |
+| 5. Soft wishes → weights; saved defaults; night profile | Done (2026-11-16) | weights.py: high x3, low x0.2, renormalised; sliders win |
+| 6. Hard limits never invented; min_p_on_time only with arrive_by | Done (2026-11-16) | evidence.py checks every number/time with its unit in the user's words |
+| 7. Missing origin/destination → one question | Done (2026-11-16) | |
+| 8. Confidence | Done (2026-11-16) | LLM confidence x weakest place match x 0.9 if a limit was dropped |
 
 **Agent 3 Route planner: Done**
 
@@ -329,7 +329,7 @@ All 26 guide keys are in both places with the same defaults (MODEL_BASE_URL now 
 |---|---|---|
 | ML endpoint down/slow → stub + warning | Done | Hard 300 ms limit on the whole call; after a connection failure the server is left alone for 30 s (stubs answer at once) (B1) |
 | Traffic API down → scheduled time + traffic_unavailable | Done | No traffic client, so always this path |
-| LLM parse fails → clarify or sliders, llm_parse_failed | Partial | Wired to the placeholder; real LLM wk 4 |
+| LLM parse fails → clarify or sliders, llm_parse_failed | Done (2026-11-16) | No-LLM reading of "from X to Y", else one simple question; sliders still apply |
 | LLM explanation fails / numbers mismatch → template | Partial | Template is always used; check comes with the LLM (wk 5) |
 | No routes pass → closest options + failed limit | Done | |
 | Live bus missing → headways, live_bus_missing | Done (2026-11-16) | Timetable departures + gaps from the departure list; reason_code estimate_from_schedule |
@@ -399,7 +399,7 @@ All 26 guide keys are in both places with the same defaults (MODEL_BASE_URL now 
 
 | Item | Status | Note |
 |---|---|---|
-| O1 Form input, same request_id for answers, partial kept 10 min | Partial | Form input done; a clarify answer with the same request_id runs again; the Redis partial is not saved (wk 4) |
+| O1 Form input, same request_id for answers, partial kept 10 min | Done (2026-11-16) | |
 | O2 /v1/book carries request_id | Partial | In BookingRequest schema and fixture; endpoint wk 5 |
 | O3 Display fields | Done | Polyline is straight lines between stops, not OTP geometry |
 | O4 metrics.safety_factors | Done | In code and contract; PR approval not recorded |

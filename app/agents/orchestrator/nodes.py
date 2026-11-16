@@ -3,8 +3,9 @@
     node              body                                         fallback (+ warning code)
     parse_form        ParsedRequest from the form, in code         clarify: check the form
                                                                    (llm_parse_failed)
-    conversation      PLACEHOLDER (week 4): always asks to use     the same question
-                      the form (needs_clarification)               (llm_parse_failed)
+    conversation      Agent 2 on typed text (LLM parse, places,    one simple question: "say it
+                      limits, weights, Redis draft); voice asks    like: from Hinjewadi to COEP"
+                      to type until week 5                         (llm_parse_failed)
     route_planner     Agent 3 on OTP (400 ms, then one retry of     error routing_unavailable, or
                       up to 1 s if that timed out: cold OTP);      the planner's own AppError
                       no journey -> error no_route                 (e.g. outside_service_area)
@@ -30,10 +31,13 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents import decision, last_mile, next_bus_whatif, route_planner, scoring
+from app.agents import conversation, decision, last_mile, next_bus_whatif, route_planner, scoring
+from app.agents.conversation.geocode import Geocode
+from app.agents.conversation.partial import PartialStore
 from app.agents.last_mile.accessibility import load_accessibility
 from app.agents.last_mile.walking import walk_segments
 from app.agents.orchestrator.deps import Deps
@@ -45,11 +49,14 @@ from app.agents.orchestrator.timing import (
     NodeSpec,
     TimeoutFn,
     Update,
+    conversation_llm_timeout,
+    conversation_timeout,
     finish_scoring_timeout,
     guarded,
 )
+from app.clients.geocoder_client import search_cached
 from app.core.errors import AppError, UpstreamDownError
-from app.schemas.common import DEFAULT_WEIGHTS, Language
+from app.schemas.common import DEFAULT_WEIGHTS, City, Language
 from app.schemas.journey import Journey
 from app.schemas.request import ParsedRequest, PlanRequest
 from app.schemas.response import ErrorBody
@@ -125,17 +132,45 @@ async def _parse_form_fallback(
     return {"parsed": clarify(state["request"], "clarify.check_form")}
 
 
+def geocode_for(deps: Deps, lang: str) -> Geocode | None:
+    """The outside geocoder for place names, cached in Redis; None unless GEOCODER_ENABLED."""
+    geocoder, cache = deps.geocoder, deps.redis
+    if not deps.settings.geocoder_enabled or geocoder is None:
+        return None
+    language = Language(lang)
+    ttl = deps.settings.geocode_cache_ttl_s
+
+    async def geocode(query: str, city: City | None) -> list[Any]:
+        if cache is None:
+            return await geocoder.search(query, city=city, lang=language.value)
+        return await search_cached(cache, geocoder, query, city, language, ttl)
+
+    return geocode
+
+
 async def _conversation(state: OrchestratorState, deps: Deps) -> Update:
-    # PLACEHOLDER until the Conversation agent (week 4): typed and spoken requests are not parsed
-    # yet, so the user is asked to use the form. The real agent also stores the partial parse in
-    # Redis (partial:{request_id}, 10 min) before asking.
-    return {"parsed": clarify(state["request"], "clarify.chat_not_ready")}
+    request = state["request"]
+    if request.input_type == "voice":  # ASR and translation come in week 5
+        return {"parsed": clarify(request, "clarify.voice_not_ready")}
+    result = await conversation.run(
+        request,
+        settings=deps.settings,
+        llm=deps.llm,
+        search=deps.place_search,
+        geocode=geocode_for(deps, language_of(state)),
+        partials=PartialStore(deps.redis) if deps.redis is not None else None,
+        user_defaults=deps.user_defaults,
+        user_id=deps.user_id,
+        llm_timeout_s=conversation_llm_timeout(state, deps.budgets),
+    )
+    return {"parsed": result.parsed, "warnings": result.warnings}
 
 
 async def _conversation_fallback(
     state: OrchestratorState, deps: Deps, exc: BaseException | None
 ) -> Update:
-    return {"parsed": clarify(state["request"], "clarify.chat_not_ready")}
+    """One simple question; its answer ("from X to Y") is understood even without the LLM."""
+    return {"parsed": clarify(state["request"], "clarify.llm_failed")}
 
 
 # --------------------------------------------------------------------------- route planner
@@ -364,7 +399,7 @@ NODES = {
         _parse_form_fallback,
     ),
     "conversation": guarded(
-        NodeSpec("conversation", budget("conversation_s"), "llm_parse_failed"),
+        NodeSpec("conversation", conversation_timeout, "llm_parse_failed"),
         _conversation,
         _conversation_fallback,
     ),

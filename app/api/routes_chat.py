@@ -27,6 +27,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.agents import orchestrator
 from app.api.deps import ClockDep, CurrentUser, SessionDep, SettingsDep, plan_rate_limit
+from app.clients.geocoder_client import GeocoderClient
+from app.clients.llm_client import LLMClient
 from app.clients.model_client import ModelClient
 from app.clients.routing_client import RoutingClient
 from app.core.errors import AppError
@@ -47,12 +49,19 @@ MAX_CLOCK_SKEW = timedelta(minutes=5)
 class PlanClients:
     otp: RoutingClient
     models: ModelClient  # a per-request view: its calls become model_call_log rows
+    llm: LLMClient | None = None  # None: text requests get the no-LLM fallback
+    geocoder: GeocoderClient | None = None  # only when GEOCODER_ENABLED
 
 
 def get_plan_clients(request: Request) -> PlanClients:
-    """The app-lifetime clients (tests override this with fakes)."""
+    """The app-lifetime clients (tests override this with fakes, so no test reaches the LLM)."""
     models: ModelClient = request.app.state.models
-    return PlanClients(otp=request.app.state.otp, models=models.for_request())
+    return PlanClients(
+        otp=request.app.state.otp,
+        models=models.for_request(),
+        llm=getattr(request.app.state, "llm", None),
+        geocoder=getattr(request.app.state, "geocoder", None),
+    )
 
 
 ClientsDep = Annotated[PlanClients, Depends(get_plan_clients)]
@@ -117,6 +126,9 @@ async def post_plan(
         sessions=request.app.state.sessionmaker,
         user_defaults=defaults,
         user_id=user_id,
+        llm=clients.llm,
+        redis=getattr(request.app.state, "redis", None),
+        geocoder=clients.geocoder,
     )
     outcome = await orchestrator.execute(plan, deps=deps)
     response = outcome.response.model_copy(

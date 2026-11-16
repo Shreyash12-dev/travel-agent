@@ -1,7 +1,10 @@
 """Latency budget and the node wrapper (Backend Guide sections 8 and 12).
 
 Budget (section 12, configurable in .env):
-    conversation                600 ms  (skipped for form requests)
+    conversation                600 ms  target (skipped for form requests). A text parse waits
+                                        for the LLM up to LLM_TIMEOUT_MS (1500 ms: no Gemini model
+                                        answers under ~1.1 s) plus PLACES_S for the gazetteer,
+                                        never past the global deadline
     route planner               400 ms  + one retry of up to 1000 ms when the first OTP call
                                         timed out (cold OTP), never past the global deadline
     last-mile + scoring         500 ms  shared: the parallel fork, then finish_scoring gets what
@@ -45,6 +48,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 MIN_STEP_S = 0.15  # finish_scoring always gets at least this, even after a slow fork
+PLACES_S = 0.3  # conversation: gazetteer lookups and the Redis draft after the LLM answered
 
 Update = dict[str, Any]
 Body = Callable[["OrchestratorState", "Deps"], Awaitable[Update]]
@@ -69,6 +73,7 @@ class Budgets:
     """Timeouts in seconds."""
 
     conversation_s: float = 0.6
+    conversation_llm_s: float = 1.5  # one LLM call (LLM_TIMEOUT_MS)
     route_planner_s: float = 0.4
     route_planner_retry_s: float = 1.0
     last_mile_scoring_s: float = 0.5
@@ -81,6 +86,7 @@ class Budgets:
     def from_settings(cls, cfg: Settings) -> Budgets:
         return cls(
             conversation_s=cfg.budget_conversation_ms / 1000,
+            conversation_llm_s=cfg.llm_timeout_ms / 1000,
             route_planner_s=cfg.budget_route_planner_ms / 1000,
             route_planner_retry_s=cfg.budget_route_planner_retry_ms / 1000,
             last_mile_scoring_s=cfg.budget_last_mile_scoring_ms / 1000,
@@ -93,6 +99,17 @@ class Budgets:
 
 def ms_since(started: float) -> int:
     return int((time.perf_counter() - started) * 1000)
+
+
+def conversation_llm_timeout(state: OrchestratorState, budgets: Budgets) -> float:
+    """How long the LLM may take: LLM_TIMEOUT_MS, cut so the node ends by the global deadline."""
+    left = state["deadline"] - time.perf_counter() - PLACES_S
+    return max(0.05, min(budgets.conversation_llm_s, left))
+
+
+def conversation_timeout(state: OrchestratorState, budgets: Budgets) -> float:
+    """The conversation node's own limit: the LLM's time plus the place lookups."""
+    return conversation_llm_timeout(state, budgets) + PLACES_S
 
 
 def finish_scoring_timeout(state: OrchestratorState, budgets: Budgets) -> float:
