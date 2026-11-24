@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     llm_provider: str = "gemini"  # app/clients/llm_client.py; another provider plugs in there
     llm_model: str = "gemini-3.5-flash-lite"  # fastest measured: median ~1.4 s per parse
     llm_thinking_level: str = "minimal"  # "" = the model's default (slower here)
+    # asked when LLM_MODEL answered HTTP 503/429 twice (still inside the same call's timeout);
+    # "" = no backup model
+    llm_fallback_model: str = "gemini-3.1-flash-lite"
     # hard limit on one LLM call (no Gemini model answered under 1 s, so not the 600 ms budget);
     # the conversation node never runs past the global deadline either
     llm_timeout_ms: int = 1500

@@ -22,6 +22,10 @@ GeminiClient (google-genai SDK, key LLM_API_KEY, model LLM_MODEL):
   slow answer never holds the request. NOT the SDK's own timeout: the SDK sends it to Google as a
   server deadline and the API refuses deadlines under 10 s (HTTP 400). No SDK retries either (the
   request has no time for them);
+- overload (HTTP 503 "high demand" or 429): ONE retry after a 50-200 ms random pause, then the
+  backup model LLM_FALLBACK_MODEL, all inside the same `timeout_s` (one deadline for every
+  attempt, so the caller's timeout and the orchestrator's global deadline still hold). The log
+  says which model answered. Other errors (400, network, timeout, bad JSON) are not retried;
 - every failure (timeout, HTTP error, blocked or empty answer, text that is not a JSON object)
   raises LLMError with a short code, never anything else. The caller decides the fallback.
 """
@@ -31,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
 import time
 from typing import Any, Literal, Protocol, runtime_checkable
 
@@ -40,14 +45,24 @@ log = logging.getLogger(__name__)
 
 LLMErrorCode = Literal["not_configured", "timeout", "unavailable", "bad_output"]
 
+OVERLOAD_STATUSES = frozenset({429, 503})  # worth one retry, then the fallback model
+RETRY_DELAY_S = (0.05, 0.2)  # random pause before the one retry (spreads out retries)
+
 
 class LLMError(Exception):
-    """The LLM gave no usable answer. `code` says why (for logs and tests)."""
+    """The LLM gave no usable answer. `code` says why (for logs and tests); `status` is the
+    provider's HTTP status when it answered with an error (503 / 429 = overloaded)."""
 
-    def __init__(self, code: LLMErrorCode, message: str) -> None:
+    def __init__(self, code: LLMErrorCode, message: str, *, status: int | None = None) -> None:
         super().__init__(f"{code}: {message}")
         self.code: LLMErrorCode = code
         self.message = message
+        self.status = status
+
+    @property
+    def overloaded(self) -> bool:
+        """The provider said "busy, try later" (HTTP 503 or 429), not "your request is wrong"."""
+        return self.status in OVERLOAD_STATUSES
 
 
 @runtime_checkable
@@ -89,6 +104,8 @@ class GeminiClient:
     def __init__(self, *, settings: Settings | None = None, client: Any | None = None) -> None:
         cfg = settings or get_settings()
         self.model = cfg.llm_model
+        fallback = cfg.llm_fallback_model.strip()
+        self.fallback_model = fallback if fallback and fallback != self.model else None
         self.thinking_level = cfg.llm_thinking_level.strip() or None
         if client is None:
             if not cfg.llm_api_key.strip():
@@ -116,7 +133,53 @@ class GeminiClient:
     async def generate_json_from(
         self, *, system: str, contents: Any, schema: dict[str, Any], timeout_s: float
     ) -> dict[str, Any]:
-        """generate_json() with any Gemini contents, e.g. [audio Part, text] for transcription."""
+        """generate_json() with any Gemini contents, e.g. [audio Part, text] for transcription.
+
+        HTTP 503 / 429 (overloaded): one retry of LLM_MODEL after a short random pause, then
+        LLM_FALLBACK_MODEL once. All attempts share ONE deadline, `timeout_s` from now: the
+        caller's timeout (already cut to the orchestrator's global deadline) is never exceeded.
+        Any other error is not retried. The last error is raised as LLMError.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
+        started = time.perf_counter()
+        models = [self.model, self.model]
+        if self.fallback_model:
+            models.append(self.fallback_model)
+        for attempt, model in enumerate(models):
+            if attempt == 1:  # the retry: a short random pause first, never past the deadline
+                pause = random.uniform(*RETRY_DELAY_S)  # noqa: S311 - jitter, not crypto
+                await asyncio.sleep(max(0.0, min(pause, deadline - loop.time())))
+            left = deadline - loop.time()
+            if left <= 0:
+                raise LLMError("timeout", f"no answer within {timeout_s * 1000:.0f} ms")
+            try:
+                data = await self._ask(model, system, contents, schema, left, timeout_s)
+            except LLMError as exc:
+                if not exc.overloaded or attempt == len(models) - 1:
+                    raise
+                step = "retrying" if attempt == 0 else f"trying fallback {self.fallback_model}"
+                log.warning("llm gemini:%s answered HTTP %s: %s", model, exc.status, step)
+                continue
+            log.info(
+                "llm gemini:%s answered in %d ms%s",
+                model,
+                int((time.perf_counter() - started) * 1000),
+                "" if attempt == 0 else f" (attempt {attempt + 1}, after HTTP 503/429)",
+            )
+            return data
+        raise AssertionError("unreachable: the last attempt returns or raises")
+
+    async def _ask(
+        self,
+        model: str,
+        system: str,
+        contents: Any,
+        schema: dict[str, Any],
+        wait_s: float,
+        timeout_s: float,
+    ) -> dict[str, Any]:
+        """One request to `model`, waiting at most `wait_s`; LLMError on any failure."""
         from google.genai import errors, types
 
         thinking = (
@@ -131,31 +194,26 @@ class GeminiClient:
             response_json_schema=schema,
             thinking_config=thinking,
         )
-        started = time.perf_counter()
         try:
             response = await asyncio.wait_for(
                 self._client.aio.models.generate_content(
-                    model=self.model, contents=contents, config=config
+                    model=model, contents=contents, config=config
                 ),
-                timeout_s,
+                wait_s,
             )
         except TimeoutError as exc:
             raise LLMError("timeout", f"no answer within {timeout_s * 1000:.0f} ms") from exc
         except errors.APIError as exc:
-            raise LLMError("unavailable", f"HTTP {exc.code}: {exc.message}") from exc
+            raise LLMError(
+                "unavailable", f"HTTP {exc.code}: {exc.message}", status=exc.code
+            ) from exc
         except Exception as exc:  # noqa: BLE001 - network errors, SDK bugs: one error type out
             raise LLMError("unavailable", f"{type(exc).__name__}: {exc}") from exc
         try:
             text = response.text
         except Exception as exc:  # noqa: BLE001 - a blocked answer can raise on .text
             raise LLMError("bad_output", f"no text in the answer: {exc}") from exc
-        data = parse_json_object(text)
-        log.info(
-            "llm %s answered in %d ms",
-            self.model_version,
-            int((time.perf_counter() - started) * 1000),
-        )
-        return data
+        return parse_json_object(text)
 
 
 def make_llm_client(settings: Settings | None = None) -> LLMClient | None:

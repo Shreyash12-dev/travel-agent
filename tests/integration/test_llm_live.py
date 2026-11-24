@@ -7,13 +7,15 @@ that the prompts, schemas and model work together, not the request latency budge
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from app.agents.conversation.evidence import has_money
 from app.agents.conversation.parser import schema, system_prompt, user_prompt, validate
 from app.agents.conversation.translate import LLMTranslator, to_english
 from app.agents.decision.explain import check_text, word
-from app.clients.llm_client import make_llm_client
+from app.clients.llm_client import GeminiClient, LLMError, make_llm_client
 from app.core.config import Settings
 from tests.otp_fakes import dt
 from tests.unit.test_decision import ALL, decide, request
@@ -23,6 +25,26 @@ SETTINGS = Settings()
 pytestmark = pytest.mark.skipif(
     not SETTINGS.llm_api_key.strip(), reason="LLM_API_KEY is empty: live LLM test skipped"
 )
+
+
+@pytest.fixture(autouse=True)
+def skip_when_gemini_is_overloaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """HTTP 503 ("high demand") or 429 after the client's retry and fallback model: Google is
+    busy, our code is not wrong, so the test is SKIPPED, not failed. Every live call (parse,
+    explanation, translation, ASR) goes through GeminiClient.generate_json_from. pytest.skip
+    raises a BaseException, so the app's `except Exception` fallbacks cannot swallow it."""
+    real = GeminiClient.generate_json_from
+
+    async def guarded(self: GeminiClient, **kwargs: Any) -> dict[str, Any]:
+        try:
+            return await real(self, **kwargs)
+        except LLMError as exc:
+            if exc.overloaded:
+                pytest.skip(f"Gemini overloaded (HTTP {exc.status}) after retry and fallback "
+                            f"model: live test skipped, not failed. {exc.message}")  # fmt: skip
+            raise
+
+    monkeypatch.setattr(GeminiClient, "generate_json_from", guarded)
 
 
 async def test_gemini_parses_a_full_sentence() -> None:
@@ -87,7 +109,6 @@ async def test_gemini_transcribes_a_marathi_voice_note() -> None:
     from app.agents.conversation.asr import instructions
     from app.agents.conversation.asr import schema as asr_schema
     from app.clients.asr_client import GeminiASR
-    from app.clients.llm_client import GeminiClient
     from app.clients.tts_client import GTTSClient
 
     speech = await GTTSClient().synthesize(
