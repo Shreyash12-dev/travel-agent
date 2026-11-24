@@ -36,4 +36,5 @@ Smart App Control blocks .exe files inside .venv (pip.exe, uvicorn.exe, pytest.e
 Always run tools as modules: `python -m pip`, `python -m uvicorn`, `python -m pytest`,
 `python -m ruff`, `python -m mypy`, `python -m alembic`. Use the same form in tasks.ps1 and docs.
 
+- asyncpg is pinned in requirements.txt (asyncpg==0.31.0): newer builds are blocked by Windows Smart App Control on this PC. Do not upgrade it without checking it still imports.
 - Do not run pytest with --cov on this Windows PC: Smart App Control blocks coverage's C tracer and the Python fallback crashes on async code. Use plain `python -m pytest`.
