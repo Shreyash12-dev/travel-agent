@@ -1,6 +1,6 @@
 PY ?= python
 
-.PHONY: run worker test lint schemas seed demo migrate
+.PHONY: run worker test test-live lint schemas seed demo migrate
 
 run:
 	$(PY) -m uvicorn app.main:app --reload --port 8000
@@ -10,6 +10,9 @@ worker:
 
 test:
 	$(PY) -m pytest -q
+
+test-live:
+	$(PY) -m pytest -m live -rs
 
 lint:
 	$(PY) -m ruff check . && $(PY) -m mypy app scripts tests

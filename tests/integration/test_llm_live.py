@@ -1,8 +1,13 @@
-"""OPTIONAL live check of the real LLM (Gemini) with the real parse and explanation prompts.
+"""OPTIONAL live check of the real LLM (Gemini) and gTTS with the real prompts.
 
-Skipped when LLM_API_KEY is empty, so CI and machines without a key never call the API. With a
-key it makes ONE real call per test (about 1-2 s each). The timeout is generous here: this checks
-that the prompts, schemas and model work together, not the request latency budget.
+Marked `live`: NOT part of the default `python -m pytest` run (pyproject.toml addopts
+-m "not live"), because it calls the real internet. Run it on purpose with `.\\tasks.ps1
+test-live` (= python -m pytest -m live). Also skipped when LLM_API_KEY is empty. With a key it
+makes about one real call per test (1-2 s each). The timeout is generous here: this checks that
+the prompts, schemas and model work together, not the request latency budget.
+
+When Google is busy or slow (HTTP 503 / 429, or no answer within the timeout) the test is
+SKIPPED with a clear message, not failed: see tests/live.py.
 """
 
 from __future__ import annotations
@@ -16,35 +21,51 @@ from app.agents.conversation.parser import schema, system_prompt, user_prompt, v
 from app.agents.conversation.translate import LLMTranslator, to_english
 from app.agents.decision.explain import check_text, word
 from app.clients.llm_client import GeminiClient, LLMError, make_llm_client
+from app.clients.service_errors import ServiceError
+from app.clients.tts_client import GTTSClient, Speech
 from app.core.config import Settings
+from tests.live import busy_reason, skip_message
 from tests.otp_fakes import dt
 from tests.unit.test_decision import ALL, decide, request
 
 SETTINGS = Settings()
 
-pytestmark = pytest.mark.skipif(
-    not SETTINGS.llm_api_key.strip(), reason="LLM_API_KEY is empty: live LLM test skipped"
-)
+pytestmark = [
+    pytest.mark.live,
+    pytest.mark.skipif(
+        not SETTINGS.llm_api_key.strip(), reason="LLM_API_KEY is empty: live LLM test skipped"
+    ),
+]
 
 
 @pytest.fixture(autouse=True)
-def skip_when_gemini_is_overloaded(monkeypatch: pytest.MonkeyPatch) -> None:
-    """HTTP 503 ("high demand") or 429 after the client's retry and fallback model: Google is
-    busy, our code is not wrong, so the test is SKIPPED, not failed. Every live call (parse,
-    explanation, translation, ASR) goes through GeminiClient.generate_json_from. pytest.skip
+def skip_when_google_is_busy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """HTTP 503 ("high demand") / 429, or no answer in time, from Gemini (after the client's
+    retry and fallback model) or gTTS: Google is busy, our code is not wrong, so the test is
+    SKIPPED, not failed. Every Gemini call (parse, explanation, translation, ASR) goes through
+    GeminiClient.generate_json_from; every gTTS call through GTTSClient.synthesize. pytest.skip
     raises a BaseException, so the app's `except Exception` fallbacks cannot swallow it."""
-    real = GeminiClient.generate_json_from
+    real_gemini = GeminiClient.generate_json_from
+    real_gtts = GTTSClient.synthesize
 
-    async def guarded(self: GeminiClient, **kwargs: Any) -> dict[str, Any]:
+    async def gemini(self: GeminiClient, **kwargs: Any) -> dict[str, Any]:
         try:
-            return await real(self, **kwargs)
+            return await real_gemini(self, **kwargs)
         except LLMError as exc:
-            if exc.overloaded:
-                pytest.skip(f"Gemini overloaded (HTTP {exc.status}) after retry and fallback "
-                            f"model: live test skipped, not failed. {exc.message}")  # fmt: skip
+            if reason := busy_reason(exc):
+                pytest.skip(skip_message("Gemini", reason, exc))
             raise
 
-    monkeypatch.setattr(GeminiClient, "generate_json_from", guarded)
+    async def gtts(self: GTTSClient, text: str, *, language: str, timeout_s: float) -> Speech:
+        try:
+            return await real_gtts(self, text, language=language, timeout_s=timeout_s)
+        except ServiceError as exc:
+            if reason := busy_reason(exc):
+                pytest.skip(skip_message("gTTS", reason, exc))
+            raise
+
+    monkeypatch.setattr(GeminiClient, "generate_json_from", gemini)
+    monkeypatch.setattr(GTTSClient, "synthesize", gtts)
 
 
 async def test_gemini_parses_a_full_sentence() -> None:
@@ -109,7 +130,6 @@ async def test_gemini_transcribes_a_marathi_voice_note() -> None:
     from app.agents.conversation.asr import instructions
     from app.agents.conversation.asr import schema as asr_schema
     from app.clients.asr_client import GeminiASR
-    from app.clients.tts_client import GTTSClient
 
     speech = await GTTSClient().synthesize(
         "मला स्वारगेटला जायचं आहे, शंभर रुपयांच्या आत", language="mr", timeout_s=10.0

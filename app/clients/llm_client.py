@@ -24,8 +24,10 @@ GeminiClient (google-genai SDK, key LLM_API_KEY, model LLM_MODEL):
   request has no time for them);
 - overload (HTTP 503 "high demand" or 429): ONE retry after a 50-200 ms random pause, then the
   backup model LLM_FALLBACK_MODEL, all inside the same `timeout_s` (one deadline for every
-  attempt, so the caller's timeout and the orchestrator's global deadline still hold). The log
-  says which model answered. Other errors (400, network, timeout, bad JSON) are not retried;
+  attempt, so the caller's timeout and the orchestrator's global deadline still hold). When the
+  pause would not end before the deadline, it raises LLMError("timeout") at once instead of
+  retrying. The log says which model answered. Other errors (400, network, timeout, bad JSON)
+  are not retried;
 - every failure (timeout, HTTP error, blocked or empty answer, text that is not a JSON object)
   raises LLMError with a short code, never anything else. The caller decides the fallback.
 """
@@ -143,13 +145,25 @@ class GeminiClient:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_s
         started = time.perf_counter()
+        last_status: int | None = None  # the overload status that triggered the retry
         models = [self.model, self.model]
         if self.fallback_model:
             models.append(self.fallback_model)
         for attempt, model in enumerate(models):
             if attempt == 1:  # the retry: a short random pause first, never past the deadline
+                # RETRY_DELAY_S is read here, at call time (tests patch it)
                 pause = random.uniform(*RETRY_DELAY_S)  # noqa: S311 - jitter, not crypto
-                await asyncio.sleep(max(0.0, min(pause, deadline - loop.time())))
+                if pause >= deadline - loop.time():
+                    # The retry could not even start before the deadline: give up now. Sleeping
+                    # "until the deadline" is not safe either: asyncio fires timers up to one
+                    # clock tick early (15.6 ms on Windows), so a retry would slip out with a
+                    # few ms left and could answer after the caller's deadline.
+                    raise LLMError(
+                        "timeout",
+                        f"HTTP {last_status}, no time left for a retry within "
+                        f"{timeout_s * 1000:.0f} ms",
+                    )
+                await asyncio.sleep(pause)
             left = deadline - loop.time()
             if left <= 0:
                 raise LLMError("timeout", f"no answer within {timeout_s * 1000:.0f} ms")
@@ -158,6 +172,7 @@ class GeminiClient:
             except LLMError as exc:
                 if not exc.overloaded or attempt == len(models) - 1:
                     raise
+                last_status = exc.status
                 step = "retrying" if attempt == 0 else f"trying fallback {self.fallback_model}"
                 log.warning("llm gemini:%s answered HTTP %s: %s", model, exc.status, step)
                 continue

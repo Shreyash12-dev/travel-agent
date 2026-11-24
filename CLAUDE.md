@@ -31,6 +31,15 @@ Python 3.11, FastAPI, Pydantic v2, uvicorn, LangGraph, PostgreSQL + PostGIS + pg
 - After writing a module, explain briefly how it works so I can defend it in a viva.
 - Run `ruff`, `mypy` and `pytest` before saying a task is done.
 
+## Live tests (real internet)
+- `python -m pytest` must stay green WITHOUT the internet: pyproject.toml adds `-m "not live"` to every run.
+- Any test that calls a real outside service (Gemini, gTTS, any Google API) gets `@pytest.mark.live`
+  (or `pytestmark = pytest.mark.live`) and the skip guard from `tests/live.py` (`busy_reason`), so HTTP
+  503 / 429 or a timeout SKIPS it with a clear message instead of failing. Other errors still fail.
+- Run them on purpose: `.\tasks.ps1 test-live` (= `python -m pytest -m live -rs`). A skip there means
+  Google was busy, not that the code is broken; don't "fix" the code for it.
+- Markers are strict (`--strict-markers`): register new markers in pyproject.toml.
+
 ## Windows note
 Smart App Control blocks .exe files inside .venv (pip.exe, uvicorn.exe, pytest.exe...).
 Always run tools as modules: `python -m pip`, `python -m uvicorn`, `python -m pytest`,

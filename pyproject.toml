@@ -24,5 +24,13 @@ testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-# langsmith (via langgraph) imports a compiled xxhash DLL that Windows App Control blocks
-addopts = "-p no:langsmith_plugin"
+# -p no:langsmith_plugin: langsmith (via langgraph) imports a compiled xxhash DLL that Windows
+#   App Control blocks.
+# -m "not live": the default run never touches the internet. Live tests run on purpose with
+#   `python -m pytest -m live` (.\tasks.ps1 test-live); a later -m on the command line wins.
+# --strict-markers: an unregistered marker is an error, so a typo like @pytest.mark.liev cannot
+#   sneak a live test into the default run.
+addopts = '-p no:langsmith_plugin --strict-markers -m "not live"'
+markers = [
+    "live: calls the real internet (Gemini, gTTS); excluded by default, run with -m live",
+]

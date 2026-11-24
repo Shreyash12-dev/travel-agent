@@ -129,11 +129,26 @@ async def test_retry_and_fallback_never_run_past_the_callers_timeout() -> None:
     assert 0.25 <= elapsed < 0.45  # the whole sequence, not 0.3 s per attempt
 
 
-async def test_retry_pause_is_cut_at_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(llm_client, "RETRY_DELAY_S", (5.0, 5.0))  # far longer than the timeout
+async def test_retry_pause_is_read_at_call_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    # patched AFTER the client was built: the pause must still be 0.3 s, not the 10-20 ms default
+    client, models = gemini(overloaded(), {"ok": 4})
+    monkeypatch.setattr(llm_client, "RETRY_DELAY_S", (0.3, 0.3))
+    started = time.perf_counter()
+    assert await ask(client, timeout_s=2.0) == {"ok": 4}
+    assert models.asked == ["main-1", "main-1"]
+    assert time.perf_counter() - started >= 0.28  # asyncio may wake one 15.6 ms tick early
+
+
+@pytest.mark.parametrize("run", range(20))  # it used to fail ~1 run in 5: run it many times
+async def test_retry_pause_is_cut_at_the_deadline(
+    monkeypatch: pytest.MonkeyPatch, run: int
+) -> None:
+    # a 5 s pause with a 0.1 s timeout: LLMError("timeout") on time, the retry is never sent
+    monkeypatch.setattr(llm_client, "RETRY_DELAY_S", (5.0, 5.0))
     client, models = gemini(overloaded(), {"never": "asked"})
     started = time.perf_counter()
     with pytest.raises(LLMError) as err:
         await ask(client, timeout_s=0.1)
-    assert err.value.code == "timeout" and models.asked == ["main-1"]
-    assert time.perf_counter() - started < 0.25
+    assert err.value.code == "timeout" and "no time left for a retry" in err.value.message
+    assert models.asked == ["main-1"]
+    assert time.perf_counter() - started < 0.1

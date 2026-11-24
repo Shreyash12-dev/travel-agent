@@ -1,12 +1,14 @@
 # PowerShell task runner (Windows equivalent of the Makefile).
-# Usage: .\tasks.ps1 <task>    tasks: run, worker, jobs, test, lint, check, schemas, seed, demo, migrate, makemigration
+# Usage: .\tasks.ps1 <task>    tasks: run, worker, jobs, test, test-live, lint, check, schemas, seed, demo, migrate, makemigration
+#   test       offline tests only (pyproject.toml excludes the `live` marker)
+#   test-live  ONLY the live tests, which call the real Gemini / gTTS (needs LLM_API_KEY in .env)
 #
 # Smart App Control blocks the .exe launchers inside .venv (pip.exe, pytest.exe, uvicorn.exe ...),
 # so every tool is run as a module through the venv's python.exe: python -m <tool>.
 
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("run", "worker", "jobs", "test", "lint", "check", "schemas", "seed", "demo", "install", "migrate", "makemigration")]
+    [ValidateSet("run", "worker", "jobs", "test", "test-live", "lint", "check", "schemas", "seed", "demo", "install", "migrate", "makemigration")]
     [string]$Task = "check"
 )
 
@@ -28,6 +30,7 @@ switch ($Task) {
     "worker"  { Invoke-Step "arq worker" @("-m", "app.worker") }
     "jobs"    { Invoke-Step "retention jobs once" @("-m", "app.worker", "--once") }
     "test"    { Invoke-Step "pytest" @("-m", "pytest", "-q") }
+    "test-live" { Invoke-Step "pytest live (real Gemini / gTTS)" @("-m", "pytest", "-m", "live", "-rs") }
     "lint" {
         Invoke-Step "ruff check" @("-m", "ruff", "check", ".")
         Invoke-Step "ruff format --check" @("-m", "ruff", "format", "--check", ".")
