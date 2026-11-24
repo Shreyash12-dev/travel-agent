@@ -11,7 +11,10 @@ langgraph>=0.2
 # --- Data layer ---
 sqlalchemy>=2.0
 alembic>=1.13
-asyncpg==0.31.0              # pinned: newer builds are blocked by Windows Smart App Control on this PC
+# One file for Windows and Linux: the pin applies only on Windows, where newer asyncpg builds are
+# blocked by Smart App Control; Docker and CI (Linux) get the latest compatible release.
+asyncpg==0.31.0; sys_platform == "win32"
+asyncpg>=0.31; sys_platform != "win32"
 greenlet>=3                  # SQLAlchemy asyncio bridge
 geoalchemy2>=0.15
 redis>=5.0
@@ -27,5 +30,6 @@ PyJWT>=2.9
 # --- Quality (dev) ---
 pytest>=8.3
 pytest-asyncio>=0.24
+pytest-cov>=5                # coverage report in Docker and CI only; never pass --cov on Windows
 ruff>=0.6
 mypy>=1.11

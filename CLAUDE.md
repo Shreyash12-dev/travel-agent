@@ -45,5 +45,12 @@ Smart App Control blocks .exe files inside .venv (pip.exe, uvicorn.exe, pytest.e
 Always run tools as modules: `python -m pip`, `python -m uvicorn`, `python -m pytest`,
 `python -m ruff`, `python -m mypy`, `python -m alembic`. Use the same form in tasks.ps1 and docs.
 
-- asyncpg is pinned in requirements.txt (asyncpg==0.31.0): newer builds are blocked by Windows Smart App Control on this PC. Do not upgrade it without checking it still imports.
-- Do not run pytest with --cov on this Windows PC: Smart App Control blocks coverage's C tracer and the Python fallback crashes on async code. Use plain `python -m pytest`.
+- asyncpg is pinned for Windows only (`asyncpg==0.31.0; sys_platform == "win32"` in requirements.txt): newer builds are blocked by Windows Smart App Control on this PC. Do not upgrade the Windows pin without checking it still imports. Linux (Docker, CI) gets the latest compatible asyncpg.
+- Do not run pytest with --cov on this Windows PC: Smart App Control blocks coverage's C tracer and the Python fallback crashes on async code. Use plain `python -m pytest`; coverage runs in Docker (`.\tasks.ps1 dtest`) and CI.
+
+## Docker (preferred way to run and test)
+- `.\tasks.ps1 up` (build + start api, worker, postgres, redis, otp, wait for health), `dtest`, `dlint`, `dmigrate`, `dseed`, `ddemo`, `logs`, `down`. Everything runs in Linux containers, so Smart App Control is not involved.
+- One image, `deploy/Dockerfile`; the api container runs `alembic upgrade head` before uvicorn (`deploy/start-api.sh`). `docker-compose.override.yml` mounts the source for reload.
+- Inside containers the addresses come from docker-compose.yml (service names), everything else from .env. Tests that check defaults must state values explicitly (e.g. `Settings(_env_file=None, asr_url="")`), because .env values arrive as environment variables there.
+- `ml` profile: `deploy/ml_placeholder.py` serves the stubs at /predict/<model> on port 9000 until the ML person's server replaces it.
+- CI: `.github/workflows/ci.yml` (ruff, mypy, contracts, migrate + seed, pytest with coverage, image build).

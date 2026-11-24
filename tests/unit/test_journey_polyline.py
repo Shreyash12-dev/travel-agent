@@ -17,7 +17,7 @@ from app.agents.route_planner.shapes import LegShapes, journey_points, shape_kin
 from app.clients.model_client import ModelClient
 from app.core.config import MODEL_NAMES, Settings
 from app.schemas.common import Mode
-from app.schemas.journey import Journey
+from app.schemas.journey import Journey, LegEndpoint
 from app.utils.polyline import decode_polyline, encode_polyline, join_points
 from tests.otp_fakes import (
     HINJEWADI,
@@ -130,6 +130,12 @@ def test_polyline_is_built_from_otp_leg_geometry() -> None:
     assert len(decode_polyline(shown.polyline)) > 4
 
 
+def at(end: LegEndpoint) -> tuple[float, float]:
+    """A leg endpoint as a (lat, lon) point; these fakes always carry coordinates."""
+    assert end.lat is not None and end.lon is not None
+    return (end.lat, end.lon)
+
+
 def test_a_leg_without_geometry_falls_back_to_a_straight_line() -> None:
     it, lines = bus_trip("no_bus")
     shapes = LegShapes()
@@ -137,7 +143,7 @@ def test_a_leg_without_geometry_falls_back_to_a_straight_line() -> None:
     bus = journey.legs[1]
 
     shown = enrich(journey, DisplayData(), "en", shapes)
-    straight_bus = [(bus.from_.lat, bus.from_.lon), (bus.to.lat, bus.to.lon)]
+    straight_bus = [at(bus.from_), at(bus.to)]
     assert decode_polyline(shown.polyline or "") == join_points([lines[0], straight_bus, lines[2]])
 
 
@@ -148,7 +154,7 @@ def test_without_any_geometry_the_polyline_is_the_old_straight_outline() -> None
     assert len(shapes) == 0
 
     shown = enrich(journey, DisplayData(), "en", shapes)
-    endpoints = [(p.lat, p.lon) for leg in journey.legs for p in (leg.from_, leg.to)]
+    endpoints = [at(p) for leg in journey.legs for p in (leg.from_, leg.to)]
     assert decode_polyline(shown.polyline or "") == join_points([endpoints])
     # and exactly what display drew before C6 (no shapes book at all)
     assert shown.polyline == enrich(journey, DisplayData(), "en").polyline
@@ -208,5 +214,5 @@ def test_shape_kinds() -> None:
 def test_journey_points_without_a_book_are_the_endpoints() -> None:
     it, _ = bus_trip("all")
     journey = bus_journey(plan(FakeOtp({"BUS": plan_body([it])}), None))
-    endpoints = [(p.lat, p.lon) for leg in journey.legs for p in (leg.from_, leg.to)]
+    endpoints = [at(p) for leg in journey.legs for p in (leg.from_, leg.to)]
     assert journey_points(journey) == join_points([endpoints])

@@ -25,7 +25,8 @@ def test_the_schedule() -> None:
                          "cron:warm_model_cache"}  # fmt: skip
     warm = jobs["cron:warm_model_cache"]
     assert warm.minute == 50 and warm.run_at_startup is False
-    assert {7, 8, 9, 16, 17, 18, 19} <= set(warm.hour)  # :50 before each Pune peak hour
+    assert isinstance(warm.hour, set)
+    assert {7, 8, 9, 16, 17, 18, 19} <= warm.hour  # :50 before each Pune peak hour
     hourly = (jobs["cron:delete_voice_files"], jobs["cron:purge_plan_results"])
     timing = [(j.minute, j.hour, j.run_at_startup) for j in hourly]
     assert timing == [(5, None, True), (10, None, True)]
@@ -50,7 +51,8 @@ async def test_delete_voice_files_job(tmp_path: Path) -> None:
 
 class FakeCredentials:
     def __init__(self) -> None:
-        self.valid, self.token, self.refreshed = False, None, 0
+        self.valid, self.refreshed = False, 0
+        self.token: str | None = None
 
     def refresh(self, request: Any) -> None:
         self.valid, self.token, self.refreshed = True, "oauth-token", self.refreshed + 1

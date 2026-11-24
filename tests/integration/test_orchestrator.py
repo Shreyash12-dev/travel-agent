@@ -475,6 +475,7 @@ async def test_voice_replies_come_back_as_a_signed_audio_url(tmp_path: Path) -> 
 
     assert response.audio_url is not None
     assert response.audio_url.startswith("/v1/voice/files/v_r_")
+    assert response.explanation_text is not None
     assert fake_tts.calls[0]["text"] == response.explanation_text.replace(" + ", " and ")
     name = response.audio_url.removeprefix(voice_store.FILES_PATH).split("?")[0]
     assert voice_store.path_of(name, d.settings) is not None

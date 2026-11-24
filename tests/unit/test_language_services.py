@@ -198,15 +198,16 @@ async def test_no_voice_without_the_switch_an_asr_or_a_readable_file(
     for args in [(url, FakeASR(transcript("x")), off), (url, None, settings),
                  ("https://evil.example/a.wav", FakeASR(transcript("x")), settings)]:  # fmt: skip
         with pytest.raises(asr.NotHeard):
-            await asr.listen(args[0], "en", args[1], args[2], timeout_s=3.0)  # type: ignore[arg-type]
+            await asr.listen(args[0], "en", args[1], args[2], timeout_s=3.0)
 
 
 def test_make_asr_prefers_the_url_then_gemini() -> None:
     gemini = GeminiClient(settings=Settings(_env_file=None, llm_api_key="k"), client=object())
     with_url = Settings(_env_file=None, asr_url="http://asr.test/asr")
     assert isinstance(asr.make_asr(with_url, gemini), HttpASR)
-    assert isinstance(asr.make_asr(Settings(_env_file=None), gemini), GeminiASR)
-    assert asr.make_asr(Settings(_env_file=None), None) is None
+    no_url = Settings(_env_file=None, asr_url="")  # explicit: the environment may set ASR_URL
+    assert isinstance(asr.make_asr(no_url, gemini), GeminiASR)
+    assert asr.make_asr(no_url, None) is None
     assert "Keep every place name exactly as written" in asr.instructions()  # rules included
 
 
@@ -264,9 +265,9 @@ async def test_the_llm_translator_uses_the_translation_prompt() -> None:
 def test_make_translator_prefers_the_url_then_the_llm() -> None:
     url = Settings(_env_file=None, translate_url="http://mt.test/translate")
     assert isinstance(translate.make_translator(url, FakeLLM()), HttpTranslator)
-    assert isinstance(translate.make_translator(Settings(_env_file=None), FakeLLM()),
-                      translate.LLMTranslator)  # fmt: skip
-    assert translate.make_translator(Settings(_env_file=None), None) is None
+    no_url = Settings(_env_file=None, translate_url="")  # the environment may set TRANSLATE_URL
+    assert isinstance(translate.make_translator(no_url, FakeLLM()), translate.LLMTranslator)
+    assert translate.make_translator(no_url, None) is None
 
 
 # --------------------------------------------------------------------------- spoken reply
@@ -303,7 +304,8 @@ async def test_a_failed_reply_is_text_only(
 
 def test_make_tts_prefers_the_url_then_gtts() -> None:
     assert isinstance(tts.make_tts(Settings(_env_file=None, tts_url="http://tts.test")), HttpTTS)
-    assert isinstance(tts.make_tts(Settings(_env_file=None)), GTTSClient)
+    no_url = Settings(_env_file=None, tts_url="")  # explicit: the environment may set TTS_URL
+    assert isinstance(tts.make_tts(no_url), GTTSClient)
 
 
 # --------------------------------------------------------------------------- HTTP clients

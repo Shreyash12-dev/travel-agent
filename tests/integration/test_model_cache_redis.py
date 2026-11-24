@@ -12,7 +12,7 @@ import json
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -107,8 +107,10 @@ def test_real_redis_hit_skips_the_model_call(redis_db: redis.Redis) -> None:
     assert ml.asked == {"crowd": 1}
     assert warm.cache_hits == 1 and warm.items == cold.items
     key = "crowd:PUN:125:PUN:SWARGATE:08:weekday"
-    assert 0 < redis_db.ttl(key) <= CROWD_TTL_S
-    assert json.loads(redis_db.get(key) or "{}")["model_version"] == REAL["crowd"]
+    # cast: redis-py types every command as sync-or-async; this client is the sync one
+    assert 0 < cast(int, redis_db.ttl(key)) <= CROWD_TTL_S
+    stored = cast("str | None", redis_db.get(key))
+    assert json.loads(stored or "{}")["model_version"] == REAL["crowd"]
 
 
 # --------------------------------------------------------------------------- orchestrator
@@ -241,8 +243,8 @@ async def test_warm_up_fills_crowd_and_safety_for_the_busiest_stops(redis_db: re
         pytest.skip("no Pune headways loaded (run scripts/seed_db.py)")
 
     assert result.hour == datetime(2026, 11, 24, 8, 0, tzinfo=IST)
-    safety_keys = redis_db.keys("safety:*")
-    crowd_keys = redis_db.keys("crowd:*")
+    safety_keys = cast(list[str], redis_db.keys("safety:*"))
+    crowd_keys = cast(list[str], redis_db.keys("crowd:*"))
     assert len(safety_keys) == result.safety["pune"] <= 5
     assert all(k.endswith(":08") for k in safety_keys)
     assert len(crowd_keys) == result.crowd["pune"]

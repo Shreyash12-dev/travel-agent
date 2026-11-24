@@ -60,7 +60,7 @@ Audit of the code against **Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md
 | scripts/ load_fares.py | Missing | |
 | scripts/ export_feedback.py | Later (wk 6+) | |
 | docs/ | Done | |
-| deploy/ (Dockerfiles, CI) | Partial | `Dockerfile` and `.dockerignore` now exist at the repo root (uncommitted; one image for API and worker, `.env` never copied in); `deploy/` still holds only `.gitkeep`; no CI |
+| deploy/ (Dockerfiles, CI) | Done (2026-11-24) | `deploy/Dockerfile`, `deploy/start-api.sh`, `deploy/ml_placeholder.py`; CI lives in `.github/workflows/ci.yml` (GitHub's required location) |
 
 ## Section 4 – Configuration
 
@@ -378,7 +378,7 @@ Audit of the code against **Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md
 | Explanation (every number in text is in the facts) | Done | `tests/unit/test_explain_llm.py` with a fake LLM; optional live test |
 | API: auth, rate limit, retry with the same request_id | Done | |
 | API: booking after plan expiry | Done | `tests/integration/test_booking.py` |
-| CI pipeline (deploy/) | Missing | Tests run locally only |
+| CI pipeline (deploy/) | Done (2026-11-24) | `.github/workflows/ci.yml`: ruff, mypy, contracts, pytest with Postgres/PostGIS and Redis service containers and coverage, image build |
 
 ## Section 16 – Week plan
 
@@ -449,7 +449,7 @@ Audit of the code against **Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md
 | R6 | **Fixed 2026-11-15.** `create_app` refuses a default or short JWT_SECRET unless DEMO_MODE=true and APP_ENV=dev | `core/config.py`, `app/main.py` |
 | R7 | With DEMO_MODE=false the real OTP is written to the log in plain text (TODO until an SMS client exists) | `api/routes_auth.py:113` |
 | R8 | **Fixed 2026-11-16.** arq worker purges plan_results, plan_requests (90 days), model_call_log (30 days) and voice files; verified locally on Windows and in Docker | `app/worker.py`, `app/data/retention.py` |
-| R9 | Partial: Dockerfile and the `worker` service exist (uncommitted); still no `api` service, ml profile or CI | section 14 |
+| R9 | **Fixed 2026-11-24.** `deploy/Dockerfile` (one non-root image for api, worker, tests, ML placeholder); docker-compose `api` (migrates on start), `worker`, health checks, `ml` profile with `ml-serving` on 9000; dev source mounts with reload; `tasks.ps1` Docker tasks; CI in `.github/workflows/ci.yml`. 943 tests pass in the api container; CI-like run on a fresh DB without OTP: 941 pass, 2 OTP tests skip, 88 % coverage | section 14 |
 | R10 | LangGraph imports a compiled library (`ormsgpack`) that Smart App Control blocks. A placeholder makes import work; any future checkpointer would fail on this PC | `orchestrator/_compat.py` |
 | R11 | Weather is always null and holidays/auto stands/fare rules are empty, so models see fewer features than the contracts allow | weather_client, missing loaders |
 | R12 | **Leaked API key, not rotated.** The Gemini LLM_API_KEY was committed in `.env.example` (`bc89b29`, still in HEAD `a7c0d58`) and pushed to `origin/main`; `.env` uses the same key. Anyone with repo access can use it | `.env.example` history; rotate in Google AI Studio, commit the blanked file, optionally rewrite history |
