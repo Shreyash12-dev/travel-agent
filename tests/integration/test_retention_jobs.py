@@ -108,13 +108,15 @@ async def test_model_call_log_is_trimmed_to_30_days(ctx: dict[str, Any]) -> None
     assert await exists(engine, ModelCallLog, ModelCallLog.request_id, recent)
 
 
-async def test_run_once_runs_every_job() -> None:
+async def test_run_once_runs_every_job(tmp_path: Path) -> None:
     engine = db.make_engine(SETTINGS.database_url, pooled=False)
     check = await db.check_postgres(engine)
     await engine.dispose()
     if not check.ok:
         pytest.skip(f"docker Postgres not reachable: {check.error}")
-    counts = await worker.run_once({"settings": SETTINGS, "clock": lambda: NOW})
+    settings = SETTINGS.model_copy(update={"export_dir": str(tmp_path)})
+    counts = await worker.run_once({"settings": settings, "clock": lambda: NOW})
     assert set(counts) == {"delete_voice_files", "purge_plan_results", "purge_plan_requests",
-                           "trim_model_call_log", "warm_model_cache"}  # fmt: skip
+                           "trim_model_call_log", "warm_model_cache",
+                           "export_feedback"}  # fmt: skip
     assert all(isinstance(n, int) and n >= 0 for n in counts.values())

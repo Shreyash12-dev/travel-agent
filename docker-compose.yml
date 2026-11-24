@@ -14,6 +14,7 @@
 #   ./routing        GTFS, OSM extract, OTP graph   (otp, and api for scripts/seed_db.py)
 #   ./models_cache   model registry and model files (api, worker, ml-serving)
 #   ./voice_uploads  voice notes and TTS replies    (api writes, worker deletes after 24 h)
+#   ./exports        nightly CSVs for the ML person  (worker writes; rclone copies them to Drive)
 
 x-backend: &backend
   build:
@@ -30,6 +31,7 @@ x-backend: &backend
     MODEL_BASE_URL: ${DOCKER_MODEL_BASE_URL:-http://ml-serving:9000}
     REGISTRY_PATH: /app/models_cache/registry.json
     VOICE_DIR: /app/voice_uploads
+    EXPORT_DIR: /app/exports/feedback
   restart: unless-stopped
 
 services:
@@ -94,6 +96,7 @@ services:
       - ./routing:/app/routing # seed_db.py reads (and if missing, writes) the demo GTFS zip
       - ./models_cache:/app/models_cache:ro
       - ./voice_uploads:/app/voice_uploads
+      - ./exports:/app/exports # scripts/export_feedback.py by hand
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -114,11 +117,13 @@ services:
   worker:
     <<: *backend
     # arq worker: retention jobs (voice files 24 h, plan_results, plan_requests 90 days,
-    # model_call_log) and model-cache warming. Locally without Docker: .\tasks.ps1 worker
+    # model_call_log), model-cache warming and the nightly feedback export for the ML person
+    # (00:30 IST into ./exports/feedback). Locally without Docker: .\tasks.ps1 worker
     command: ["python", "-m", "app.worker"]
     volumes:
       - ./models_cache:/app/models_cache:ro
       - ./voice_uploads:/app/voice_uploads
+      - ./exports:/app/exports
     depends_on:
       redis: { condition: service_healthy }
       # the api container runs the migrations, so the worker starts on an up-to-date schema

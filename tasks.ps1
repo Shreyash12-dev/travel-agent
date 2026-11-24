@@ -7,6 +7,16 @@
 #   test       offline tests only (pyproject.toml excludes the `live` marker)
 #   test-live  ONLY the live tests, which call the real Gemini / gTTS (needs LLM_API_KEY in .env)
 #
+# ML hand-over tasks (docs/ML_HANDOVER.md):
+#   sync-models <bundle>    copy an approved 06_serving_bundle (folder or rclone remote) into
+#                           models_cache/, show registry.json, run check_features (no argument:
+#                           only show registry.json)
+#   check-features <model>  can the backend build every feature in feature_list.json? (--all)
+#   compare <model> <cases> stub vs real endpoint on the ML person's test cases (metrics,
+#                           latency of a batch of 30, timeout fallback)
+#   export-feedback         crowd_feedback / route_choices CSVs for yesterday (--days N, --date)
+#   push-feedback           rclone copy of exports/feedback to the ML person's Drive
+#
 # Docker tasks (everything runs in Linux containers, so Smart App Control is not involved):
 #   up         build and start api, worker, postgres, redis, otp; waits until all are healthy
 #              (.\tasks.ps1 up --profile ml   also starts the ML placeholder on port 9000)
@@ -28,6 +38,7 @@
 param(
     [ValidateSet("run", "worker", "jobs", "test", "test-live", "lint", "check", "schemas", "seed", "demo",
         "install", "migrate", "makemigration",
+        "sync-models", "check-features", "compare", "export-feedback", "push-feedback",
         "up", "down", "logs", "dtest", "dlint", "dmigrate", "dseed", "ddemo")]
     [string]$Task = "check"
 )
@@ -83,6 +94,25 @@ switch ($Task) {
     }
     "seed"    { Invoke-Step "seed_db" @("scripts/seed_db.py") }
     "demo"    { Invoke-Step "run_demo" @("scripts/run_demo.py") }
+
+    # ---------------------------------------------------------------- ML hand-over
+    "sync-models" {
+        Write-Host ">> sync_models" -ForegroundColor Cyan
+        & (Join-Path $PSScriptRoot "scripts\sync_models.ps1") @Rest
+    }
+    "check-features"  { Invoke-Step "check_features" (@("scripts/check_features.py") + $Rest) }
+    "compare"         { Invoke-Step "compare_models" (@("scripts/compare_models.py") + $Rest) }
+    "export-feedback" { Invoke-Step "export_feedback" (@("scripts/export_feedback.py") + $Rest) }
+    "push-feedback" {
+        # FEEDBACK_REMOTE: rclone remote + Drive folder (default gdrive:TravelAI/01_data/raw)
+        $remote = if ($env:FEEDBACK_REMOTE) { $env:FEEDBACK_REMOTE } else { "gdrive:TravelAI/01_data/raw" }
+        $src = Join-Path $PSScriptRoot "exports/feedback"
+        foreach ($pair in @(@("crowd_feedback_*.csv", "crowd_feedback"), @("route_choices_*.csv", "app_usage"))) {
+            Write-Host ">> rclone copy $($pair[0]) -> $remote/$($pair[1])" -ForegroundColor Cyan
+            & rclone copy $src "$remote/$($pair[1])" --include $pair[0] --ignore-existing
+            if ($LASTEXITCODE -ne 0) { throw "rclone copy failed (exit $LASTEXITCODE)" }
+        }
+    }
 
     # ---------------------------------------------------------------- Docker
     "up" {

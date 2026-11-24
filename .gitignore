@@ -21,3 +21,5 @@ routing/report/
 routing/*.log
 # uploaded voice notes (personal data, deleted after 24 h)
 voice_uploads/
+# nightly CSV exports for the ML person (scripts/export_feedback.py)
+exports/

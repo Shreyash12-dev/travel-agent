@@ -67,7 +67,8 @@ def read_registry(path: str) -> dict[str, Any] | None:
     if not file.is_file():
         return None
     try:
-        data: dict[str, Any] = json.loads(file.read_text(encoding="utf-8"))
+        # utf-8-sig: registry.json saved by Windows tools (PowerShell, Notepad) starts with a BOM
+        data: dict[str, Any] = json.loads(file.read_text(encoding="utf-8-sig"))
         return data
     except (OSError, ValueError):
         return None

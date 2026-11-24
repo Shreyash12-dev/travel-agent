@@ -17,6 +17,9 @@ Scheduled jobs (times in IST):
                                               step 7; app/agents/scoring/warm_cache.py). Run
                                               before each peak hour, not once a night: crowd
                                               entries live only 1 h (section 5)
+    export_feedback           daily 00:30     yesterday's crowd_feedback and anonymised
+                                              route_choices as CSV into EXPORT_DIR for the ML
+                                              person (app/data/feedback_export.py; no user id)
 
 The API also sweeps voice files hourly by itself (voice_store.cleanup_forever), so the 24 h
 promise holds on a laptop where no worker runs; deleting twice is harmless.
@@ -28,6 +31,7 @@ import asyncio
 import logging
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -40,7 +44,7 @@ from app.clients.model_client import ModelClient
 from app.clients.routing_client import RoutingClient
 from app.core.config import Settings, get_settings
 from app.core.logging import setup_logging
-from app.data import db, retention, voice_store
+from app.data import db, feedback_export, retention, voice_store
 from app.data.model_cache import make_model_cache
 
 log = logging.getLogger(__name__)
@@ -123,12 +127,26 @@ async def warm_model_cache(ctx: Ctx) -> int:
     return result.total
 
 
+async def export_feedback(ctx: Ctx) -> int:
+    """Rows exported (crowd taps + route choices) for yesterday, IST (Backend Guide 10.5)."""
+    day = feedback_export.yesterday(_now(ctx))
+    out_dir = Path(_settings(ctx).export_dir)
+    async with ctx["sessions"]() as session:
+        result = await feedback_export.export_day(session, day, out_dir)
+    log.info(
+        "job export_feedback %s: %d crowd tap(s), %d route choice(s) -> %s",
+        day, result.crowd_rows, result.choice_rows, out_dir,
+    )  # fmt: skip
+    return result.crowd_rows + result.choice_rows
+
+
 JOBS = (
     delete_voice_files,
     purge_plan_results,
     purge_plan_requests,
     trim_model_call_log,
     warm_model_cache,
+    export_feedback,
 )
 
 
@@ -142,6 +160,7 @@ class WorkerSettings:
         cron(purge_plan_requests, hour=3, minute=15),
         cron(trim_model_call_log, hour=3, minute=30),
         cron(warm_model_cache, hour=warm_cache.cron_hours(), minute=50),
+        cron(export_feedback, hour=0, minute=30),
     ]
     on_startup = startup
     on_shutdown = shutdown

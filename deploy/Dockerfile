@@ -32,8 +32,8 @@ COPY data ./data
 COPY deploy/start-api.sh deploy/ml_placeholder.py ./deploy/
 
 # Mount points for the volumes (empty in the image)
-RUN mkdir -p voice_uploads routing models_cache \
-    && chown travel voice_uploads routing models_cache
+RUN mkdir -p voice_uploads routing models_cache exports \
+    && chown travel voice_uploads routing models_cache exports
 
 USER travel
 EXPOSE 8000

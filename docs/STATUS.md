@@ -44,7 +44,7 @@ Audit of the code against **Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md
 | app/agents/next_bus_whatif/ agent, next_bus_rule, whatif, peak_hours | Done | Plus departures.py |
 | app/agents/decision/ agent, filter, pareto, ranker, explain, prompts/ | Done | prompts/explain.md + explain.schema.json; plus candidate.py |
 | app/agents/booking/ agent, ticket | Done | |
-| app/agents/monitoring/ agent.py, alerts.py, feedback_store.py | Done | The nightly export (step 4) is not built |
+| app/agents/monitoring/ agent.py, alerts.py, feedback_store.py | Done | Nightly export built 2026-11-24: `app/data/feedback_export.py`, worker job `export_feedback` |
 | app/clients/ model_client, routing_client, weather_client | Done | weather_client is a stub that always returns None |
 | app/clients/ traffic_client, llm_client | Partial | llm_client Done (Gemini, `LLMClient` interface, `generate_json_from` for audio); **traffic_client missing** |
 | app/clients/ asr_client, translate_client, tts_client, push_client, service_errors, geocoder_client (not in the guide) | Done | Swappable by URL (ASR_URL, TRANSLATE_URL, TTS_URL); FCM behind FCM_ENABLED |
@@ -58,7 +58,7 @@ Audit of the code against **Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md
 | scripts/ load_gtfs.py, build_headways.py | Done | Plus load_gazetteer, make_demo_gtfs, export_schemas, try_* |
 | scripts/ seed_db.py, run_demo.py | Done | |
 | scripts/ load_fares.py | Missing | |
-| scripts/ export_feedback.py | Later (wk 6+) | |
+| scripts/ export_feedback.py | Done (2026-11-24) | Plus compare_models.py, check_features.py, sync_models.ps1 for the ML hand-over (docs/ML_HANDOVER.md) |
 | docs/ | Done | |
 | deploy/ (Dockerfiles, CI) | Done (2026-11-24) | `deploy/Dockerfile`, `deploy/start-api.sh`, `deploy/ml_placeholder.py`; CI lives in `.github/workflows/ci.yml` (GitHub's required location) |
 
@@ -313,7 +313,7 @@ Audit of the code against **Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md
 | Item | Status | Note |
 |---|---|---|
 | Switch procedure (registry.json, comparison, staging) | Later (wk 6+) | /v1/models/status reads registry.json |
-| export_feedback.py nightly to Drive | Later (wk 6+) | |
+| export_feedback.py nightly to Drive | Done (2026-11-24) | Worker 00:30 IST into EXPORT_DIR; the copy to Drive is `.	asks.ps1 push-feedback` (rclone on the host) |
 
 ## Section 12 – Latency and fallbacks
 
@@ -404,7 +404,7 @@ Audit of the code against **Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md
 | Filter, Pareto and ranking covered by unit tests | Done | |
 | Next-bus rule and What-If outputs working | Done | |
 | Explanation numbers verified against facts in en, hi, mr | Done | LLM text checked (Devanagari digits too); template otherwise |
-| Feedback endpoint live; nightly export tested | Partial | Endpoint live; export later |
+| Feedback endpoint live; nightly export tested | Done | Export tested on Postgres, including "no user id" (2026-11-24) |
 | Auth, rate limit and demo booking with the Demo label | Done | is_demo always true |
 | Latency under 2 seconds on the demo request | Done | Form request; text and voice requests do not meet 2 s (R13) |
 | Open items O1–O7, M1, M2 closed | Partial | See below |

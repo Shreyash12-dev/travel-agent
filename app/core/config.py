@@ -89,6 +89,9 @@ class Settings(BaseSettings):
     # Retention (Backend Guide section 5), enforced by the worker (app/worker.py)
     plan_requests_retention_days: int = 90
     model_call_log_retention_days: int = 30  # monitoring only; the guide sets no period
+    # Nightly export for the ML person (Backend Guide 10.5): crowd_feedback_YYYY-MM-DD.csv and
+    # route_choices_YYYY-MM-DD.csv land here; rclone copies them to Drive (docs/ML_HANDOVER.md)
+    export_dir: str = "exports/feedback"
 
     # Agent 9: POST /internal/live-events needs this token in X-Service-Token. Empty = the
     # endpoint answers 503 (switched off)
