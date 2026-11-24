@@ -74,10 +74,20 @@ query Plan(
           to { name lat lon stop { gtfsId } }
           route { gtfsId shortName }
           trip { gtfsId stops { gtfsId } }
+          legGeometry { points }
         }
       }
     }
   }
+}
+"""
+
+# The stop order of every pattern (direction / variant) of some routes, and how many trips run
+# it: where a stop sits along the route (stop_sequence, stops_total) without a plan query. Used
+# by the cache warm-up (app/agents/scoring/warm_cache.py).
+ROUTE_PATTERNS_QUERY = """
+query RoutePatterns($ids: [String]) {
+  routes(ids: $ids) { gtfsId patterns { stops { gtfsId } trips { gtfsId } } }
 }
 """
 
@@ -102,6 +112,7 @@ class Leg:
     to_stop_id: str | None = None
     trip_id: str | None = None  # transit legs only
     trip_stop_ids: tuple[str, ...] = ()  # every stop of the trip in order (stop_sequence source)
+    geometry: str | None = None  # OTP legGeometry: encoded polyline (1e-5) of the leg's path
 
 
 @dataclass(frozen=True)
@@ -124,6 +135,18 @@ class Itinerary:
             if leg.mode not in seen:
                 seen.append(leg.mode)
         return seen
+
+    @property
+    def geometry(self) -> list[str]:
+        """Every leg's encoded shape in order (legs OTP drew no shape for are left out)."""
+        return [leg.geometry for leg in self.legs if leg.geometry]
+
+
+@dataclass(frozen=True)
+class Pattern:
+    route_id: str  # OTP gtfsId
+    stop_ids: tuple[str, ...]  # OTP gtfsIds in travel order
+    trips: int  # trips that run this pattern
 
 
 @dataclass
@@ -246,6 +269,25 @@ class RoutingClient:
         )
         return result
 
+    def route_patterns(self, route_ids: Sequence[str]) -> list[Pattern]:
+        """Every pattern of these routes (OTP gtfsIds); unknown routes are simply absent."""
+        if not route_ids:
+            return []
+        data = self._graphql(ROUTE_PATTERNS_QUERY, {"ids": list(route_ids)})
+        patterns: list[Pattern] = []
+        for route in data.get("routes") or []:
+            if not route:
+                continue
+            for pattern in route.get("patterns") or []:
+                patterns.append(
+                    Pattern(
+                        route_id=str(route["gtfsId"]),
+                        stop_ids=tuple(str(s["gtfsId"]) for s in pattern.get("stops") or [] if s),
+                        trips=len(pattern.get("trips") or []),
+                    )
+                )
+        return patterns
+
     # ------------------------------------------------------------------ warm-up
     async def warm_up(self) -> bool:
         """One small transit query so the first user request does not pay OTP's cold start.
@@ -359,6 +401,7 @@ def _parse_leg(raw: dict[str, Any]) -> Leg:
         to_stop_id=_stop_id(raw["to"]),
         trip_id=trip.get("gtfsId"),
         trip_stop_ids=tuple(str(s["gtfsId"]) for s in trip.get("stops") or [] if s),
+        geometry=(raw.get("legGeometry") or {}).get("points") or None,
     )
 
 

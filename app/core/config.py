@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     otp_url: str = "http://localhost:8080"
     otp_timeout_ms: int = 5000  # one OTP plan query; routing is slower than a model batch
     redis_url: str = "redis://localhost:6379/0"
+    # Redis cache of crowd / safety answers and weather (Backend Guide sections 5 and 12)
+    model_cache_enabled: bool = True
+    model_cache_timeout_ms: int = 100  # per Redis call; a slower or failed call is a miss
+    warm_cache_stops: int = 30  # busiest stops per city warmed before each peak hour
     database_url: str = "postgresql+asyncpg://travel:travel@localhost:5432/travel"
 
     # External APIs

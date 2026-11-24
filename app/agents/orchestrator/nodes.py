@@ -26,6 +26,8 @@
                       if it passes the number check; otherwise     (llm_explain_failed only when
                       the template text (explain.word)             the LLM failed)
     display           O3 fields from stops / routes + polyline     polyline only (display_fallback)
+                      from OTP leg shapes (deps.shapes), straight
+                      lines for legs without one
     speak             the explanation as audio (voice replies on)  text only (tts_failed)
 
 next_bus_what_if and display are optional: skipped after the global deadline. explain is not
@@ -281,7 +283,7 @@ async def _route_planner(state: OrchestratorState, deps: Deps) -> Update:
     budgets = deps.budgets
     try:
         journeys = await asyncio.wait_for(
-            asyncio.to_thread(route_planner.run, parsed, client=deps.otp),
+            asyncio.to_thread(route_planner.run, parsed, client=deps.otp, shapes=deps.shapes),
             budgets.route_planner_s,
         )
     except TimeoutError:
@@ -294,7 +296,8 @@ async def _route_planner(state: OrchestratorState, deps: Deps) -> Update:
             retry_s * 1000,
         )
         journeys = await asyncio.wait_for(
-            asyncio.to_thread(route_planner.run, parsed, client=deps.otp), retry_s
+            asyncio.to_thread(route_planner.run, parsed, client=deps.otp, shapes=deps.shapes),
+            retry_s,
         )
     if not journeys:
         return {
@@ -335,6 +338,7 @@ async def _last_mile(state: OrchestratorState, deps: Deps) -> Update:
         models=deps.models,
         accessibility=access,
         settings=deps.settings,
+        shapes=deps.shapes,
     )
     codes = [
         c.warning
@@ -539,13 +543,14 @@ async def _display(state: OrchestratorState, deps: Deps) -> Update:
     data = DisplayData()
     if deps.display_lookup is not None:
         data = await deps.display_lookup(*ids_in(journeys))
-    return {"enriched": enrich_all(journeys, data, language_of(state))}
+    return {"enriched": enrich_all(journeys, data, language_of(state), deps.shapes)}
 
 
 async def _display_fallback(
     state: OrchestratorState, deps: Deps, exc: BaseException | None
 ) -> Update:
-    return {"enriched": enrich_all(door_to_door(state), DisplayData(), language_of(state))}
+    journeys = door_to_door(state)
+    return {"enriched": enrich_all(journeys, DisplayData(), language_of(state), deps.shapes)}
 
 
 # --------------------------------------------------------------------------- wrapped nodes

@@ -21,7 +21,11 @@ from app.data import voice_store
 def test_the_schedule() -> None:
     jobs = {job.name: job for job in worker.WorkerSettings.cron_jobs}
     assert set(jobs) == {"cron:delete_voice_files", "cron:purge_plan_results",
-                         "cron:purge_plan_requests", "cron:trim_model_call_log"}  # fmt: skip
+                         "cron:purge_plan_requests", "cron:trim_model_call_log",
+                         "cron:warm_model_cache"}  # fmt: skip
+    warm = jobs["cron:warm_model_cache"]
+    assert warm.minute == 50 and warm.run_at_startup is False
+    assert {7, 8, 9, 16, 17, 18, 19} <= set(warm.hour)  # :50 before each Pune peak hour
     hourly = (jobs["cron:delete_voice_files"], jobs["cron:purge_plan_results"])
     timing = [(j.minute, j.hour, j.run_at_startup) for j in hourly]
     assert timing == [(5, None, True), (10, None, True)]

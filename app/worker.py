@@ -12,6 +12,11 @@ Scheduled jobs (times in IST):
                                               PLAN_REQUESTS_RETENTION_DAYS (90)
     trim_model_call_log       daily 03:30     model_call_log older than
                                               MODEL_CALL_LOG_RETENTION_DAYS (30)
+    warm_model_cache          :50 before      crowd and safety answers for the busiest stops,
+                              each peak hour  for the hour about to start (Backend Guide 11
+                                              step 7; app/agents/scoring/warm_cache.py). Run
+                                              before each peak hour, not once a night: crowd
+                                              entries live only 1 h (section 5)
 
 The API also sweeps voice files hourly by itself (voice_store.cleanup_forever), so the 24 h
 promise holds on a laptop where no worker runs; deleting twice is harmless.
@@ -30,9 +35,13 @@ from arq import cron
 from arq.connections import RedisSettings
 from arq.worker import run_worker
 
+from app.agents.scoring import warm_cache
+from app.clients.model_client import ModelClient
+from app.clients.routing_client import RoutingClient
 from app.core.config import Settings, get_settings
 from app.core.logging import setup_logging
 from app.data import db, retention, voice_store
+from app.data.model_cache import make_model_cache
 
 log = logging.getLogger(__name__)
 
@@ -92,7 +101,35 @@ async def trim_model_call_log(ctx: Ctx) -> int:
     return count
 
 
-JOBS = (delete_voice_files, purge_plan_results, purge_plan_requests, trim_model_call_log)
+async def warm_model_cache(ctx: Ctx) -> int:
+    """Items warmed (0 while crowd and safety run on stubs: stub answers are never cached)."""
+    cfg = _settings(ctx)
+    cache = make_model_cache(cfg)
+    if cache is None:
+        log.info("job warm_model_cache: MODEL_CACHE_ENABLED=false")
+        return 0
+    models = ModelClient(settings=cfg, cache=cache)
+    otp = RoutingClient(settings=cfg)
+    try:
+        async with ctx["sessions"]() as session:
+            result = await warm_cache.run(
+                session, models, otp, now=_now(ctx), stops=cfg.warm_cache_stops
+            )
+    finally:
+        otp.close()
+        models.close()
+        cache.close()
+    log.info("job warm_model_cache: %d item(s)", result.total)
+    return result.total
+
+
+JOBS = (
+    delete_voice_files,
+    purge_plan_results,
+    purge_plan_requests,
+    trim_model_call_log,
+    warm_model_cache,
+)
 
 
 class WorkerSettings:
@@ -104,6 +141,7 @@ class WorkerSettings:
         cron(purge_plan_results, minute=10, run_at_startup=True),
         cron(purge_plan_requests, hour=3, minute=15),
         cron(trim_model_call_log, hour=3, minute=30),
+        cron(warm_model_cache, hour=warm_cache.cron_hours(), minute=50),
     ]
     on_startup = startup
     on_shutdown = shutdown

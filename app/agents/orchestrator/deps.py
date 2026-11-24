@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.agents.conversation.geocode import PlaceSearch, gazetteer_search
 from app.agents.orchestrator.display import DisplayLookup, db_lookup
 from app.agents.orchestrator.timing import Budgets
+from app.agents.route_planner.shapes import LegShapes
 from app.clients.asr_client import ASRClient
 from app.clients.geocoder_client import GeocoderClient
 from app.clients.llm_client import LLMClient
@@ -53,6 +54,8 @@ class Deps:
     translator: Translator | None = None
     tts: TTSClient | None = None
     voice_replies: bool = False  # the user's preference; spoken only when VOICE_ENABLED too
+    # OTP leg shapes of this request: filled by the Route planner and Last-mile, read by display
+    shapes: LegShapes = field(default_factory=LegShapes)
 
     def __post_init__(self) -> None:
         if self.display_lookup is None and self.sessions is not None:

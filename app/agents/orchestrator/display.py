@@ -5,9 +5,11 @@ Display only: no contract field changes, and nothing here affects ranking.
 - stop_name from the stops table in the user's language (name_hi / name_mr, else name);
 - lat / lon of a stop endpoint from stops.geom when the planner did not give them;
 - route_short_name from routes.short_name when the planner did not give it;
-- Journey.polyline: Google encoded polyline (precision 5) through every leg endpoint in travel
-  order. The planner does not ask OTP for leg geometry yet, so this is the straight-line outline
-  through origin, boarding and alighting stops and destination; good enough to draw the trip.
+- Journey.polyline: ONE Google encoded polyline (precision 5) for the whole journey, the same
+  format as before. Built leg by leg in travel order from OTP's leg shapes (legGeometry, kept in
+  the request's LegShapes book by the Route planner and the Last-mile agent; see
+  app/agents/route_planner/shapes.py). A leg OTP gave no shape for (or every leg, without a
+  book) falls back to the straight line between its two endpoints.
 
 The table read is one query per table for the whole response (lookup_display). Without a database
 the planner's own names stay and the polyline is still drawn from the coordinates it has.
@@ -21,9 +23,13 @@ from dataclasses import dataclass, field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.agents.route_planner.shapes import LegShapes, journey_points
 from app.data.models import Route, Stop
 from app.schemas.common import Language
 from app.schemas.journey import Journey, LegEndpoint
+from app.utils.polyline import encode_polyline
+
+__all__ = ["encode_polyline", "journey_points"]  # re-exported: older imports and the tests
 
 
 @dataclass(frozen=True)
@@ -87,45 +93,6 @@ def db_lookup(sessions: async_sessionmaker[AsyncSession]) -> DisplayLookup:
     return lookup
 
 
-# --------------------------------------------------------------------------- polyline
-
-
-def _encode_value(value: int) -> str:
-    value = ~(value << 1) if value < 0 else value << 1
-    chunks = []
-    while value >= 0x20:
-        chunks.append(chr((0x20 | (value & 0x1F)) + 63))
-        value >>= 5
-    chunks.append(chr(value + 63))
-    return "".join(chunks)
-
-
-def encode_polyline(points: Sequence[tuple[float, float]]) -> str:
-    """Google encoded polyline algorithm, precision 1e-5, (lat, lon) pairs."""
-    out: list[str] = []
-    prev_lat = prev_lon = 0
-    for lat, lon in points:
-        ilat, ilon = round(lat * 1e5), round(lon * 1e5)
-        out.append(_encode_value(ilat - prev_lat))
-        out.append(_encode_value(ilon - prev_lon))
-        prev_lat, prev_lon = ilat, ilon
-    return "".join(out)
-
-
-def _point(end: LegEndpoint) -> tuple[float, float] | None:
-    return None if end.lat is None or end.lon is None else (end.lat, end.lon)
-
-
-def journey_points(journey: Journey) -> list[tuple[float, float]]:
-    """Every known leg endpoint in travel order, consecutive repeats dropped."""
-    points: list[tuple[float, float]] = []
-    for leg in journey.legs:
-        for p in (_point(leg.from_), _point(leg.to)):
-            if p is not None and (not points or points[-1] != p):
-                points.append(p)
-    return points
-
-
 # --------------------------------------------------------------------------- enrichment
 
 
@@ -139,7 +106,9 @@ def _endpoint(end: LegEndpoint, data: DisplayData, lang: Language | str) -> LegE
     return end.model_copy(update=update)
 
 
-def enrich(journey: Journey, data: DisplayData, lang: Language | str) -> Journey:
+def enrich(
+    journey: Journey, data: DisplayData, lang: Language | str, shapes: LegShapes | None = None
+) -> Journey:
     legs = []
     for leg in journey.legs:
         update: dict[str, object] = {
@@ -150,13 +119,16 @@ def enrich(journey: Journey, data: DisplayData, lang: Language | str) -> Journey
             update["route_short_name"] = data.routes[leg.route_id]
         legs.append(leg.model_copy(update=update))
     enriched = journey.model_copy(update={"legs": legs})
-    points = journey_points(enriched)
+    points = journey_points(enriched, shapes)
     if journey.polyline is None and len(points) >= 2:
         enriched = enriched.model_copy(update={"polyline": encode_polyline(points)})
     return enriched
 
 
 def enrich_all(
-    journeys: Sequence[Journey], data: DisplayData, lang: Language | str
+    journeys: Sequence[Journey],
+    data: DisplayData,
+    lang: Language | str,
+    shapes: LegShapes | None = None,
 ) -> list[Journey]:
-    return [enrich(j, data, lang) for j in journeys]
+    return [enrich(j, data, lang, shapes) for j in journeys]

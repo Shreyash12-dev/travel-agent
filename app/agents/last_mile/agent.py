@@ -30,6 +30,8 @@ Steps
    In an auto version the walk leg becomes an auto leg: last mile leaves wait_p50 after the
    transit leg arrives; first mile arrives at the stop when the walk would have, so the same bus
    is caught. Times after the change shift, next_departures arrivals included.
+7. When given a LegShapes book, record OTP's shape of each auto ride (and of any walk routed in
+   step 1), so the display step draws an auto leg along the road, not along the footpath.
 
 Walk-only, auto and cab journeys pass through unchanged (they have no first or last mile).
 """
@@ -37,7 +39,7 @@ Walk-only, auto and cab journeys pass through unchanged (they have no first or l
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import combinations
@@ -52,6 +54,7 @@ from app.agents.last_mile.walking import (
     measure_walks,
     ride_key,
 )
+from app.agents.route_planner.shapes import LegShapes
 from app.clients.model_client import ModelClient
 from app.clients.routing_client import RoutingClient
 from app.core.config import Settings, get_settings
@@ -263,6 +266,7 @@ def run(
     models: ModelClient | None = None,
     accessibility: Mapping[str, Accessibility] | None = None,
     settings: Settings | None = None,
+    shapes: LegShapes | None = None,
 ) -> list[Journey]:
     """Each journey with first_mile / last_mile / variants, followed by its auto versions."""
     cfg = settings or get_settings()
@@ -281,6 +285,8 @@ def run(
         by_journey = {j.journey_id: j for j in journeys}
         pickups = {k: pickup_for(by_journey[k[0]], w, rides[ride_key(w)]) for k, w in long.items()}
         quotes = quote_autos(pickups, models)
+        if shapes is not None:
+            record_shapes(shapes, walks.values(), long.values(), rides)
     finally:
         if own_otp:
             otp.close()
@@ -319,6 +325,26 @@ def run(
         "last_mile journeys=%d long_walks=%d returned=%d", len(journeys), len(long), len(result)
     )
     return result
+
+
+def record_shapes(
+    shapes: LegShapes,
+    walks: Iterable[Walk],
+    long_walks: Iterable[Walk],
+    rides: Mapping[tuple[float, ...], Ride],
+) -> None:
+    """Step 7: OTP shapes of the walks routed here and of every auto ride."""
+    for walk in walks:
+        if walk.geometry:
+            shapes.add("walk", _ll(walk.start), _ll(walk.stop), walk.geometry)
+    for walk in long_walks:
+        ride = rides.get(ride_key(walk))
+        if ride is not None and ride.geometry:
+            shapes.add("road", _ll(walk.start), _ll(walk.stop), ride.geometry)
+
+
+def _ll(point: Coordinates) -> tuple[float, float]:
+    return (point.lat, point.lon)
 
 
 def _has_transit(journey: Journey) -> bool:

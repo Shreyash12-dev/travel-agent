@@ -116,5 +116,5 @@ async def test_run_once_runs_every_job() -> None:
         pytest.skip(f"docker Postgres not reachable: {check.error}")
     counts = await worker.run_once({"settings": SETTINGS, "clock": lambda: NOW})
     assert set(counts) == {"delete_voice_files", "purge_plan_results", "purge_plan_requests",
-                           "trim_model_call_log"}  # fmt: skip
+                           "trim_model_call_log", "warm_model_cache"}  # fmt: skip
     assert all(isinstance(n, int) and n >= 0 for n in counts.values())

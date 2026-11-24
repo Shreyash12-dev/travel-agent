@@ -44,6 +44,7 @@ class Walk:
     distance_m: int
     duration_min: float
     estimated: bool = False
+    geometry: tuple[str, ...] = ()  # OTP's encoded shape, only when this module routed the walk
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,7 @@ class Ride:
     distance_m: int
     drive_min: float
     estimated: bool = False
+    geometry: tuple[str, ...] = ()  # OTP's encoded CAR shape (empty for the fallback estimate)
 
 
 def walk_minutes(distance_m: float, speed_m_per_min: float) -> float:
@@ -80,10 +82,11 @@ def _needs_routing(leg: Leg, a: Coordinates, b: Coordinates) -> bool:
     return leg.distance_m == 0 and haversine_m(a.lat, a.lon, b.lat, b.lon) > SAME_POINT_M
 
 
-def _plan_distance(
-    otp: RoutingClient, a: Coordinates, b: Coordinates, mode: str
-) -> tuple[int, float] | None:
-    """(distance_m, minutes) of OTP's best street route, or None when OTP cannot answer."""
+Routed = tuple[int, float, tuple[str, ...]]  # distance_m, minutes, encoded shape parts
+
+
+def _plan_distance(otp: RoutingClient, a: Coordinates, b: Coordinates, mode: str) -> Routed | None:
+    """(distance_m, minutes, shape) of OTP's best street route, or None when OTP cannot answer."""
     try:
         best = otp.plan(a, b, [mode], num_itineraries=1).fastest
     except UpstreamDownError as exc:
@@ -91,12 +94,12 @@ def _plan_distance(
         return None
     if best is None:
         return None
-    return best.distance_m, best.duration_min
+    return best.distance_m, best.duration_min, tuple(best.geometry)
 
 
 def _parallel(
     jobs: Sequence[tuple[Coordinates, Coordinates]], otp: RoutingClient, mode: str
-) -> list[tuple[int, float] | None]:
+) -> list[Routed | None]:
     if not jobs:
         return []
     with ThreadPoolExecutor(max_workers=min(8, len(jobs)), thread_name_prefix="otp") as pool:
@@ -122,7 +125,7 @@ def measure_walks(
             if _needs_routing(leg, a, b):
                 to_route[(a.lat, a.lon, b.lat, b.lon)] = (a, b)
 
-    routed: dict[tuple[float, float, float, float], tuple[int, float] | None] = {}
+    routed: dict[tuple[float, float, float, float], Routed | None] = {}
     if otp is not None and to_route:
         answers = _parallel(list(to_route.values()), otp, "WALK")
         routed = dict(zip(to_route, answers, strict=True))
@@ -130,10 +133,11 @@ def measure_walks(
     walks: dict[tuple[str, End], Walk] = {}
     for (journey_id, end), (i, leg, a, b) in found.items():
         distance, estimated = float(leg.distance_m), False
+        geometry: tuple[str, ...] = ()
         if _needs_routing(leg, a, b):
             answer = routed.get((a.lat, a.lon, b.lat, b.lon))
             if answer is not None:
-                distance = float(answer[0])
+                distance, geometry = float(answer[0]), answer[2]
             else:
                 distance, estimated = haversine_m(a.lat, a.lon, b.lat, b.lon) * DETOUR, True
         walks[(journey_id, end)] = Walk(
@@ -144,6 +148,7 @@ def measure_walks(
             distance_m=int(round(distance)),
             duration_min=walk_minutes(distance, speed_m_per_min),
             estimated=estimated,
+            geometry=geometry,
         )
     return walks
 
@@ -156,7 +161,9 @@ def auto_rides(walks: Sequence[Walk], otp: RoutingClient | None) -> dict[tuple[f
     for n, (key, walk) in enumerate(unique.items()):
         answer = answers[n] if n < len(answers) else None
         if answer is not None:
-            rides[key] = Ride(distance_m=answer[0], drive_min=round(answer[1], 1))
+            rides[key] = Ride(
+                distance_m=answer[0], drive_min=round(answer[1], 1), geometry=answer[2]
+            )
         else:
             minutes = round(walk.distance_m / AUTO_FALLBACK_M_PER_MIN, 1)
             rides[key] = Ride(distance_m=walk.distance_m, drive_min=minutes, estimated=True)

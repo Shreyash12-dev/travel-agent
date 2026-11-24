@@ -23,6 +23,8 @@ Steps
 5. If one of the 3 best transit options has fewer than 3 next departures, ask OTP for the next
    page of the query that found it (one extra round, in parallel), then dedupe and group again.
 6. Keep at most max_results (select.py) and number them j_001, j_002, ...
+7. When given a LegShapes book (the orchestrator's, one per request), record OTP's shape of every
+   leg converted in step 4 (shapes.py); the display step draws Journey.polyline from it.
 
 Hard limits (max walk, cost, arrive_by...) are NOT applied here: the Scoring agent filters, so it
 can still show the closest options and name the failed constraint. The planner only drops
@@ -44,6 +46,7 @@ from dataclasses import dataclass
 from app.agents.route_planner.convert import CAR, to_journey
 from app.agents.route_planner.dedupe import dedupe, group_departures, pattern_key
 from app.agents.route_planner.select import MAX_RESULTS, select, short_of_departures
+from app.agents.route_planner.shapes import LegShapes
 from app.clients.routing_client import PlanResult, RoutingClient
 from app.core.errors import AppError, UpstreamDownError
 from app.schemas.common import City, Mode, Place
@@ -126,8 +129,16 @@ def _ends(parsed: ParsedRequest) -> tuple[Place, Place]:
     return parsed.origin, parsed.destination
 
 
-def to_journeys(answers: Sequence[_Answer], parsed: ParsedRequest, city: City) -> list[Journey]:
-    """Every itinerary of every answer as Journey objects; unusable ones are logged and skipped."""
+def to_journeys(
+    answers: Sequence[_Answer],
+    parsed: ParsedRequest,
+    city: City,
+    shapes: LegShapes | None = None,
+) -> list[Journey]:
+    """Every itinerary of every answer as Journey objects; unusable ones are logged and skipped.
+
+    With `shapes`, OTP's shape of every converted leg is recorded there.
+    """
     origin, destination = _ends(parsed)
     journeys: list[Journey] = []
     for answer in answers:
@@ -151,6 +162,8 @@ def to_journeys(answers: Sequence[_Answer], parsed: ParsedRequest, city: City) -
                     continue
                 if journey.depart >= parsed.depart_after:
                     journeys.append(journey)
+                    if shapes is not None:
+                        shapes.add_journey(journey, (leg.geometry for leg in itinerary.legs))
     return journeys
 
 
@@ -209,8 +222,12 @@ def run(
     *,
     client: RoutingClient | None = None,
     max_results: int = MAX_RESULTS,
+    shapes: LegShapes | None = None,
 ) -> list[Journey]:
-    """Candidate journeys for one request, at most max_results, numbered j_001..."""
+    """Candidate journeys for one request, at most max_results, numbered j_001...
+
+    `shapes` (optional) collects OTP's leg shapes for the journey polylines (step 7).
+    """
     city = request_city(parsed_request)
     queries = plan_queries(parsed_request)
     own_client = client is None
@@ -224,11 +241,11 @@ def run(
         for answer in failed:
             log.warning("route_planner: query %s failed: %s", answer.query.name, answer.error)
 
-        rides = dedupe(to_journeys(answers, parsed_request, city))
+        rides = dedupe(to_journeys(answers, parsed_request, city, shapes))
         grouped = group_departures(rides)
         extra = _ask_all(otp, parsed_request, _top_up_jobs(answers, grouped, parsed_request, city))
         if extra:
-            rides = dedupe([*rides, *to_journeys(extra, parsed_request, city)])
+            rides = dedupe([*rides, *to_journeys(extra, parsed_request, city, shapes)])
             grouped = group_departures(rides)
     finally:
         if own_client:

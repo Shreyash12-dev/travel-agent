@@ -14,7 +14,7 @@ bus found in two journeys) are sent once and shared. Per leg:
   auto/cab leg       eta     vehicle, origin, destination, departure_time, distance_km,
                              api_eta_min null (no traffic API yet), weather, is_holiday
                      fare    only when the Last-mile agent did not already price it as a mile
-                     safety  the leg as a 2-point polyline (legs carry no geometry yet)
+                     safety  the leg as a 2-point polyline (OTP shapes are display-only)
   walk leg           safety  the leg as a 2-point polyline (0 m walks are skipped)
 Metro and train get no crowd item: aggregate.rail_crowd fills them (open item O6).
 """

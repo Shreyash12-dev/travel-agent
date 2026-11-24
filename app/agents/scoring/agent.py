@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -49,7 +49,7 @@ from app.agents.scoring.inputs import (
     build_batches,
     item_key,
 )
-from app.clients.model_client import STUB_WARNING, ModelClient
+from app.clients.model_client import STUB_WARNING, CacheUse, ModelClient
 from app.clients.weather_client import WeatherClient
 from app.core.config import Settings, get_settings
 from app.schemas.common import Mode
@@ -82,6 +82,7 @@ async def _call(
     model: str,
     items: list[dict[str, Any]],
     known: dict[str, Item] | None = None,
+    cache: CacheUse = "use",
 ) -> BatchAnswer:
     """One batch; ModelClient already falls back to the stub, this only guards the stub too.
 
@@ -94,7 +95,7 @@ async def _call(
     warning: str | None = None
     if todo:
         try:
-            result = await asyncio.to_thread(models.predict, model, todo)
+            result = await asyncio.to_thread(models.predict, model, todo, cache=cache)
         except Exception as exc:  # noqa: BLE001 - a broken model must not break scoring
             log.error("scoring: %s batch failed completely: %s", model, exc)
             return BatchAnswer(None, STUB_WARNING[model])
@@ -211,15 +212,18 @@ async def run(
     settings: Settings | None = None,
     warnings: list[str] | None = None,
     transit: TransitAnswers | None = None,
+    uncached: Collection[str] = (),
 ) -> list[ScoredJourney]:
     """One ScoredJourney per journey, same order; warning codes go into `warnings`.
 
     With `transit` (from score_transit) its crowd and delay answers and database context are
-    reused; `session` is then not used.
+    reused; `session` is then not used. Models named in `uncached` skip the Redis cache (Agent 6
+    scores single trips, finer than the cache's hourly key).
     """
     cfg = settings or get_settings()
     journeys = list(journeys)
-    weather = weather or WeatherClient(settings=cfg)
+    client = models or ModelClient(settings=cfg)
+    weather = weather or WeatherClient(settings=cfg, cache=client.cache)
     if transit is not None:
         ctx = transit.context
     elif session is not None:
@@ -232,10 +236,18 @@ async def run(
     known = transit.answers if transit is not None else {}
 
     own_models = models is None
-    client = models or ModelClient(settings=cfg)
     try:
         results = await asyncio.gather(
-            *(_call(client, m, plan.batches[m].items, known.get(m)) for m in MODELS)
+            *(
+                _call(
+                    client,
+                    m,
+                    plan.batches[m].items,
+                    known.get(m),
+                    cache="bypass" if m in uncached else "use",
+                )
+                for m in MODELS
+            )
         )
     finally:
         if own_models:
@@ -284,13 +296,13 @@ async def score_transit(
     """
     cfg = settings or get_settings()
     journeys = list(journeys)
-    weather = weather or WeatherClient(settings=cfg)
+    own_models = models is None
+    client = models or ModelClient(settings=cfg)
+    weather = weather or WeatherClient(settings=cfg, cache=client.cache)
     ctx = await load_context(session, journeys) if session is not None else ScoringContext()
     plan = build_batches(
         journeys, parsed_request.constraints.arrive_by, cfg.default_slack_min, ctx, weather.at
     )
-    own_models = models is None
-    client = models or ModelClient(settings=cfg)
     try:
         results = await asyncio.gather(
             *(_call(client, m, plan.batches[m].items) for m in TRANSIT_MODELS)

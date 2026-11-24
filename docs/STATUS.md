@@ -108,9 +108,9 @@ Audit of the code against **Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md
 
 | Key | Status | Note |
 |---|---|---|
-| crowd:{route}:{stop}:{hour}:{daytype} (1 h) | Later (wk 6+) | No caching yet |
-| safety:{entity}:{hour} (6 h) | Later (wk 6+) | |
-| weather:{city}:{hour} (1 h) | Later | No weather client |
+| crowd:{route}:{stop}:{hour}:{daytype} (1 h) | Done (2026-11-24) | `data/model_cache.py`; {hour} = IST hour of day, {daytype} weekday/saturday/sunday/holiday. Only real model answers are cached (never stubs or fallbacks); entries carry source and model_version. Items with weather, a live delay or an event bypass the cache. Agent 6's per-trip crowd items bypass it too. Warmed by the worker job `warm_model_cache` |
+| safety:{entity}:{hour} (6 h) | Done (2026-11-24) | entity = stop ID, or `seg:` + hash of a walk/road segment |
+| weather:{city}:{hour} (1 h) | Done (cache only) | {hour} = IST calendar hour; `weather_client` caches around `_fetch()`; still a stub, which skips Redis |
 | partial:{request_id} (10 min) | Done | Clarify draft (texts, places, parse); removed by Delete my data |
 | journeys:{request_id} (2 h) | Partial | Replaced by plan_results in Postgres (24 h) |
 | geocode:{normalised_query} (24 h) | Done | Key is `geocode:{city}:{lang}:{query}`, TTL from GEOCODE_CACHE_TTL_S |
@@ -157,7 +157,7 @@ Audit of the code against **Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md
 | 5. Return FinalResponse with latency_ms | Done | audio_url filled (absolute, signed) when voice replies are on |
 | Input types: form (O1) with slider weights | Done | e2e and route tests |
 | Input types: text and voice | Done | listen node: voice → ASR; Devanagari → English for the parser; not understood → clarify + asr_failed |
-| Display enrichment (O3) | Partial | stop_name/lat/lon/route_short_name from tables. The polyline is straight lines between stops; the guide says "from OTP" |
+| Display enrichment (O3) | Done | stop_name/lat/lon/route_short_name from tables; polyline from OTP leg geometry (legGeometry), straight line only for a leg without one (C6 fixed 2026-11-24) |
 
 | Cross-cutting | Status | Note |
 |---|---|---|
@@ -331,7 +331,7 @@ Audit of the code against **Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md
 |---|---|
 | Batch calls | Done |
 | Run last-mile and transit scoring in parallel | Done (also explain ‖ display) |
-| Cache crowd/safety per segment and hour in Redis | Later (wk 6+) |
+| Cache crowd/safety per segment and hour in Redis | Done (2026-11-24): real model answers only; worker job `warm_model_cache` at :50 before each peak hour (not nightly: crowd entries live 1 h) |
 | Return ranked list first, stream explanation | Later |
 | Keep OTP warm | Done: one transit query at start-up; the route planner retries once after a 400 ms timeout (R3) |
 
@@ -389,7 +389,7 @@ Audit of the code against **Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md
 | 3 | Done | Scoring and aggregate rules, filter, Pareto, ranking, form-mode /v1/plan end to end on stubs, unit tests, orchestrator graph |
 | 4 | Done | Conversation agent (English, also Hindi/Marathi), constraint parsing with the evidence check, clarification with Redis partial, Next-bus and What-If with the rule and peak_hours (committed in `bc89b29`, `a7c0d58`) |
 | 5 | Done (uncommitted) | Explanation in en/hi/mr with the number check, ASR, translation and TTS, booking demo, alerts, preferences. Also done early: retention worker, Delete my data, DPDP notice, Dockerfile |
-| 6+ | Partial | Monitoring agent: alerts and push client done, nightly export not; worker exists. Not started: real models, Redis caching, latency tuning, Mumbai and Nashik (city boxes and peak windows only), ranker |
+| 6+ | Partial | Monitoring agent: alerts and push client done, nightly export not; worker exists. Redis caching of crowd/safety/weather and the cache warm-up job done (2026-11-24). Not started: real models, latency tuning, Mumbai and Nashik (city boxes and peak windows only), ranker |
 
 ## Section 18 checklist
 
@@ -415,7 +415,7 @@ Audit of the code against **Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md
 |---|---|---|
 | O1 Form input, same request_id for answers, partial kept 10 min | Done | |
 | O2 /v1/book carries request_id | Done | |
-| O3 Display fields | Done | Polyline is straight lines between stops, not OTP geometry |
+| O3 Display fields | Done | Polyline from OTP leg geometry since 2026-11-24 (same encoded format) |
 | O4 metrics.safety_factors | Done | In code and contract; PR approval not recorded |
 | O5 Warning code list | Partial | 12 codes in `KNOWN_WARNING_CODES` (the 7 agreed + fare_unknown, llm_explain_failed, asr_failed, translate_failed, tts_failed) and 6 orchestrator `*_fallback` codes. All are emitted now (live_bus_missing included). The 5 new ones are written into the frontend guide section 8 and the fixtures README by the backend; the frontend person's agreement is not recorded |
 | O6 Rail crowd rule | Done | |
@@ -478,7 +478,7 @@ Audit of the code against **Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md
 | C3 | Route planner returns `list[Journey]`, not `{candidates, engine, engine_version}` | Internal interface |
 | C4 | 11 warning codes beyond the O5 list: 6 `*_fallback` plus fare_unknown, llm_explain_failed, asr_failed, translate_failed, tts_failed | Additive; documented in the frontend guide by the backend only |
 | C5 | **Fixed 2026-11-15:** migration 0002 adds `included_km` and `max_fare` to fare_rules; load_fares.py is still to come | Schema |
-| C6 | Polyline is straight lines between stops, not OTP leg geometry (guide section 6) | Display |
+| C6 | **Fixed 2026-11-24.** Journey polyline built from OTP legGeometry (route planner and last-mile record leg shapes in a per-request `LegShapes` book; display joins them). Same field and encoding (one Google polyline, 1e-5); straight lines only for legs without geometry | Display |
 | C7 | /v1/plan responses send every field (nulls included); the frontend fixtures match | Shape in sync |
 | C8 | Persisting the plan is synchronous in the route, not "asynchronously" (section 8 step 8) | Behaviour; about 10–20 ms |
 | C9 | PUT /v1/me/device-token and DELETE /v1/me (and the internal LiveEvent body) have no schema in contracts/agents and no frontend fixture | Missing contract for the app |

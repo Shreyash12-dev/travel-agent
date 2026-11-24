@@ -27,7 +27,7 @@ from app.schemas.journey import Journey
 log = logging.getLogger(__name__)
 
 
-async def _days(
+async def load_days(
     session: AsyncSession, cities: set[str], dates: set[date]
 ) -> dict[tuple[str, date], DayInfo]:
     rows = await session.execute(
@@ -59,7 +59,7 @@ async def load_context(session: AsyncSession, journeys: Sequence[Journey]) -> Sc
         # holidays for every journey: delay and eta use is_holiday too, not only the crowd model
         cities = {str(j.city) for j in journeys}
         dates = {leg.depart.astimezone(IST).date() for j in journeys for leg in j.legs}
-        days = await _days(session, cities, dates)
+        days = await load_days(session, cities, dates)
         bus_types: dict[str, str | None] = {}
         gaps: dict[tuple[str, str, datetime], Gaps] = {}
         if bus_legs:

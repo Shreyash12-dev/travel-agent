@@ -33,6 +33,7 @@ from app.core.config import Settings, get_settings
 from app.core.errors import register_error_handlers
 from app.core.logging import RequestIdMiddleware, setup_logging
 from app.data import cache, db, voice_store
+from app.data.model_cache import make_model_cache
 
 
 def _llm(cfg: Settings) -> LLMClient | None:
@@ -62,7 +63,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.geocoder = GeocoderClient(settings=cfg) if cfg.geocoder_enabled else None
         # OTP and ML clients live as long as the app (connection pools; POST /v1/plan)
         app.state.otp = RoutingClient(settings=cfg)
-        app.state.models = ModelClient(settings=cfg)
+        # crowd / safety answers of the real models are cached in Redis (section 5 keys)
+        app.state.model_cache = make_model_cache(cfg)
+        app.state.models = ModelClient(settings=cfg, cache=app.state.model_cache)
         app.state.llm = _llm(cfg)
         # language services: ASR_URL / TRANSLATE_URL / TTS_URL when set, else Gemini and gTTS
         app.state.asr = make_asr(cfg, app.state.llm)
@@ -83,6 +86,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.voice_cleanup.cancel()
             app.state.otp.close()
             app.state.models.close()
+            if app.state.model_cache is not None:
+                app.state.model_cache.close()
             await app.state.engine.dispose()
             await app.state.redis.aclose()
             if app.state.geocoder is not None:

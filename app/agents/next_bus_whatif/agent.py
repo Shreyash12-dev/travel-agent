@@ -300,6 +300,9 @@ async def run(
                     warnings=[],
                     context=with_gaps(ctx, plan.gaps),
                 ),
+                # each trip's own gaps decide take-now or wait; the hourly crowd cache would
+                # give every bus of the same hour the same answer
+                uncached=("crowd",),
             )
         finally:
             if own:

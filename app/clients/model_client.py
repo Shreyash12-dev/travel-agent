@@ -18,6 +18,27 @@ refused: Python's socket waits until its timeout, so every call to an absent ML 
 the full limit. After such a connection failure the server is therefore left alone for
 UNREACHABLE_HOLD_S (the stub answers at once, error "ml server unreachable, held until ...");
 the next call after that tries the server again.
+
+Redis cache (crowd and safety; keys and lifetimes in app/data/model_cache.py, Backend Guide
+section 5). predict() first reads every item's key in one MGET; only the misses go to the model,
+and the model's answers for them are stored afterwards (one pipeline). A cached answer is
+returned exactly as it was stored, model_version included. Rules that keep the cache honest:
+- Only REAL model answers are cached. With USE_STUB_<MODEL>=true the cache is not used at all
+  (a stub answers in microseconds; a cache could only make it slower), and a stub answer given
+  as a fallback (server down, timeout, contract violation) is never stored.
+- Every entry says where it came from: {"source": "model", "model_version": ..., "output": ...}.
+  A read accepts only source "model", and once this process has seen the server answer with a
+  model_version, only entries of that same version. So switching a model from stub to real
+  can never serve a stub answer from the cache (none was ever written, and an entry claiming
+  another source is ignored), and a real model replaced by a newer version stops serving the
+  older version's entries as soon as the new one has answered once (until then they live at
+  most their 1 h / 6 h).
+- A Redis failure is a miss (ModelCache never raises and holds off after a failure), so the
+  request runs exactly as without a cache. While the ML server is held as unreachable, cached
+  answers are still served; only the misses fall back to the stub.
+- predict(..., cache="bypass") skips the cache for that call (Agent 6 scores single trips whose
+  inputs are finer than the hourly key); cache="refresh" (the warm-up job) skips the read and
+  always stores.
 """
 
 from __future__ import annotations
@@ -31,12 +52,13 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from types import TracebackType
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from jsonschema import Draft202012Validator
 
 from app.core.config import MODEL_NAMES, Settings, get_settings
+from app.data.model_cache import MODEL_TTL_S, ModelCache, cache_key
 from app.stubs import STUBS
 from app.stubs._base import Items
 
@@ -60,6 +82,9 @@ STUB_WARNING: dict[str, str | None] = {
 
 UNREACHABLE_HOLD_S = 30.0  # after a connection failure: stubs only, no connection attempts
 _CONNECTION_FAILURES = (httpx.ConnectError, httpx.ConnectTimeout, TimeoutError)
+CACHE_SOURCE = "model"  # the only source ever written to, or accepted from, the cache
+
+CacheUse = Literal["use", "bypass", "refresh"]
 
 
 class ContractError(ValueError):
@@ -101,6 +126,7 @@ class ModelResult:
     error: str | None = None
     model_version: str | None = None
     warning: str | None = None
+    cache_hits: int = 0  # items answered from Redis (no model call for them)
 
     @property
     def warnings(self) -> list[str]:
@@ -116,6 +142,7 @@ class ModelClient:
         timeout_ms: int | None = None,
         use_stub: dict[str, bool] | None = None,
         transport: httpx.BaseTransport | None = None,
+        cache: ModelCache | None = None,
     ) -> None:
         cfg = settings or get_settings()
         self.base_url = (base_url or cfg.model_base_url).rstrip("/")
@@ -132,6 +159,10 @@ class ModelClient:
         # perf_counter() until which the server is left alone (shared by the views: one list, so
         # a view's failure holds the server for every request)
         self._held_until: list[float] = [0.0]
+        # Redis cache for crowd and safety (None: no cache) and the model_version the server
+        # last answered with per model; both shared by the views, like the hold above
+        self.cache = cache
+        self._live_versions: dict[str, str] = {}
         self.calls: list[ModelResult] = []  # feeds model_call_log once the DB layer exists
 
     # ------------------------------------------------------------------ lifecycle
@@ -174,7 +205,7 @@ class ModelClient:
         view.calls = []
         return view
 
-    def predict(self, model: str, items: Items) -> ModelResult:
+    def predict(self, model: str, items: Items, *, cache: CacheUse = "use") -> ModelResult:
         if model not in MODEL_NAMES:
             raise ValueError(f"unknown model {model!r}; expected one of {MODEL_NAMES}")
         started = time.perf_counter()
@@ -183,16 +214,27 @@ class ModelClient:
         if not items:
             return self._record(ModelResult(model, [], used_stub=False, latency_ms=0))
 
-        if self.use_stub(model):
-            out, used_stub = STUBS[model](items), True
-        else:
+        keys = self._cache_keys(model, items, cache)
+        hits = self._cached(model, keys) if cache == "use" else {}
+        todo = [item for n, item in enumerate(items) if n not in hits]
+
+        fresh: Items = []
+        used_stub = False
+        if todo and self.use_stub(model):
+            fresh, used_stub = STUBS[model](todo), True
+        elif todo:
             try:
-                out, used_stub = self._call_remote_within_deadline(model, items), False
+                fresh = self._call_remote_within_deadline(model, todo)
             except Exception as exc:  # noqa: BLE001 - any failure falls back, by design
                 error = f"{type(exc).__name__}: {exc}"
                 log.warning("model %s failed, using stub: %s", model, error)
-                out, used_stub = STUBS[model](items), True
+                fresh, used_stub = STUBS[model](todo), True
+            else:
+                self._remember_version(model, fresh)
+                self._store(model, [k for n, k in enumerate(keys) if n not in hits], fresh)
 
+        answers = iter(fresh)
+        out = [hits[n] if n in hits else next(answers) for n in range(len(items))]
         latency_ms = int((time.perf_counter() - started) * 1000)
         return self._record(
             ModelResult(
@@ -203,8 +245,62 @@ class ModelClient:
                 error=error,
                 model_version=_version_of(out),
                 warning=STUB_WARNING[model] if used_stub else None,
+                cache_hits=len(hits),
             )
         )
+
+    # ------------------------------------------------------------------ cache
+    def _cache_keys(self, model: str, items: Items, use: CacheUse) -> list[str | None]:
+        """Section 5 key per item; all None when this call does not use the cache."""
+        if (
+            use == "bypass"
+            or self.cache is None
+            or model not in MODEL_TTL_S
+            or self.use_stub(model)  # stub answers are never cached (module docstring)
+        ):
+            return [None] * len(items)
+        return [cache_key(model, item) for item in items]
+
+    def _cached(self, model: str, keys: list[str | None]) -> dict[int, dict[str, Any]]:
+        """{position: output} for the items found in the cache, from real answers only."""
+        wanted = [(n, k) for n, k in enumerate(keys) if k is not None]
+        if not wanted or self.cache is None:
+            return {}
+        entries = self.cache.get_many([k for _, k in wanted])
+        live = self._live_versions.get(model)
+        hits: dict[int, dict[str, Any]] = {}
+        for (n, _), entry in zip(wanted, entries, strict=True):
+            if entry is None or entry.get("source") != CACHE_SOURCE:
+                continue
+            output = entry.get("output")
+            if not isinstance(output, dict):
+                continue
+            if live is not None and output.get("model_version") != live:
+                continue  # written by an older model version than the one now answering
+            hits[n] = output
+        if hits:
+            try:
+                validate_payload(model, "output", {"items": list(hits.values())})
+            except ContractError as exc:
+                log.warning("cached %s answers ignored: %s", model, exc)
+                return {}
+        return hits
+
+    def _store(self, model: str, keys: list[str | None], outputs: Items) -> None:
+        ttl = MODEL_TTL_S.get(model, 0)
+        if self.cache is None or ttl <= 0:
+            return
+        entries = [
+            (key, _entry(out), ttl)
+            for key, out in zip(keys, outputs, strict=True)
+            if key is not None
+        ]
+        self.cache.set_many(entries)
+
+    def _remember_version(self, model: str, outputs: Items) -> None:
+        version = _version_of(outputs)
+        if version is not None:
+            self._live_versions[model] = version
 
     # ------------------------------------------------------------------ internals
     def _call_remote_within_deadline(self, model: str, items: Items) -> Items:
@@ -249,14 +345,23 @@ class ModelClient:
     def _record(self, result: ModelResult) -> ModelResult:
         self.calls.append(result)
         log.info(
-            "model=%s used_stub=%s version=%s latency_ms=%d n=%d",
+            "model=%s used_stub=%s version=%s latency_ms=%d n=%d cache_hits=%d",
             result.model,
             result.used_stub,
             result.model_version,
             result.latency_ms,
             len(result.items),
+            result.cache_hits,
         )
         return result
+
+
+def _entry(output: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "source": CACHE_SOURCE,
+        "model_version": output.get("model_version"),
+        "output": output,
+    }
 
 
 def _version_of(items: Items) -> str | None:
