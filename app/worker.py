@@ -12,6 +12,8 @@ Scheduled jobs (times in IST):
                                               PLAN_REQUESTS_RETENTION_DAYS (90)
     trim_model_call_log       daily 03:30     model_call_log older than
                                               MODEL_CALL_LOG_RETENTION_DAYS (30)
+    purge_alerts              hourly at :15   alerts of bookings whose ticket window (valid_to)
+                                              has ended
     warm_model_cache          :50 before      crowd and safety answers for the busiest stops,
                               each peak hour  for the hour about to start (Backend Guide 11
                                               step 7; app/agents/scoring/warm_cache.py). Run
@@ -105,6 +107,13 @@ async def trim_model_call_log(ctx: Ctx) -> int:
     return count
 
 
+async def purge_alerts(ctx: Ctx) -> int:
+    async with ctx["sessions"]() as session:
+        count = await retention.purge_alerts(session, _now(ctx))
+    log.info("job purge_alerts: %d row(s)", count)
+    return count
+
+
 async def warm_model_cache(ctx: Ctx) -> int:
     """Items warmed (0 while crowd and safety run on stubs: stub answers are never cached)."""
     cfg = _settings(ctx)
@@ -145,6 +154,7 @@ JOBS = (
     purge_plan_results,
     purge_plan_requests,
     trim_model_call_log,
+    purge_alerts,
     warm_model_cache,
     export_feedback,
 )
@@ -159,6 +169,7 @@ class WorkerSettings:
         cron(purge_plan_results, minute=10, run_at_startup=True),
         cron(purge_plan_requests, hour=3, minute=15),
         cron(trim_model_call_log, hour=3, minute=30),
+        cron(purge_alerts, minute=15, run_at_startup=True),
         cron(warm_model_cache, hour=warm_cache.cron_hours(), minute=50),
         cron(export_feedback, hour=0, minute=30),
     ]

@@ -147,7 +147,7 @@ def quote_autos(pickups: Mapping[Any, Pickup], models: ModelClient) -> dict[Any,
             wait_p50_min=float(lm["wait_p50_min"]),
             availability_prob=float(lm["availability_prob"]),
             fare_inr=float(fr["fare_inr"]),
-            is_estimate=bool(fr["is_estimate"]) or lastmile.used_stub,
+            is_estimate=bool(fr["is_estimate"]) or lastmile.is_estimate,
         )
         for lm, fr in zip(lastmile.items, fare.items, strict=True)
     ]

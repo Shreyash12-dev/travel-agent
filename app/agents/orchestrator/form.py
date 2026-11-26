@@ -38,7 +38,8 @@ def parsed_from_form(
         constraints.min_p_on_time = settings.min_p_on_time
 
     city = city_for_point(form.origin.lat, form.origin.lon) or City.pune
-    night = night_mode(city, depart_after, override=request.ui_overrides.night_mode)
+    saved_night = defaults.night_mode if defaults is not None else "auto"
+    night = night_mode(city, depart_after, request.ui_overrides.night_mode, saved_night)
     saved = defaults.weights if defaults is not None else None
     weights = weights_for(request.ui_overrides.weights or saved, night)
 

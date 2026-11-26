@@ -7,6 +7,7 @@ id (crowd_feedback, route_choices). Skipped without docker.
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import timedelta
@@ -15,6 +16,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from jsonschema import Draft202012Validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -37,6 +39,8 @@ from app.main import create_app
 from tests.integration.test_booking import SETTINGS, START, Clock, book, plan
 from tests.plan_story import StoryOtp, stub_models
 from tests.unit.test_language_services import wav_bytes
+
+ROOT = Path(__file__).resolve().parents[2]
 
 TOKEN = "test-service-token-0123456789abcdef"
 
@@ -90,8 +94,10 @@ async def test_delete_my_data_removes_every_user_row(
 
     # --- every kind of data
     assert c.put("/v1/me/preferences", json={"max_walk_m": 600}, headers=user).status_code == 200
-    assert c.put("/v1/me/device-token", json={"token": "fcm-token-xyz789"},
-                 headers=user).status_code == 204  # fmt: skip
+    fixture = ROOT / "tests/fixtures/api/device_token_request.json"
+    token_body = json.loads(fixture.read_text("utf-8"))
+    r = c.put("/v1/me/device-token", json=token_body, headers=user)  # the app's fixture (C9)
+    assert r.status_code == 204 and r.content == b""
     planned = plan(c, user)
     request_id = planned["request_id"]
     booking_id = book(c, user, planned).json()["booking_id"]
@@ -132,6 +138,8 @@ async def test_delete_my_data_removes_every_user_row(
     assert r.status_code == 200, r.text
     removed = r.json()["removed"]
     assert r.json()["deleted"] is True
+    schema = json.loads((ROOT / "contracts/agents/delete_me_response.json").read_text("utf-8"))
+    assert not list(Draft202012Validator(schema).iter_errors(r.json()))  # C9 contract
     assert removed["bookings"] == 1 and removed["plan_requests"] == 1 and removed["alerts"] == 1
     assert removed["voice_files"] == 1 and removed["sessions"] == 1
 

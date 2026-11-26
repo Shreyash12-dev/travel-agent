@@ -5,6 +5,8 @@
     purge_plan_requests    plan_requests older than PLAN_REQUESTS_RETENTION_DAYS (90); their
                            plan_results go with them (ON DELETE CASCADE)
     trim_model_call_log    model_call_log older than MODEL_CALL_LOG_RETENTION_DAYS (30)
+    purge_alerts           alerts of bookings whose ticket window has ended (valid_to passed):
+                           a delay alert only matters during the trip (STATUS R16)
     voice files            voice_store.delete_expired (uploads and spoken replies, 24 h)
 
 Each returns how many rows it deleted. Bookings, route_choices and crowd_feedback are not touched:
@@ -15,11 +17,11 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.data.models import ModelCallLog, PlanRequest, PlanResult
+from app.data.models import Alert, Booking, ModelCallLog, PlanRequest, PlanResult
 
 
 def _count(result: object) -> int:
@@ -42,5 +44,12 @@ async def purge_plan_requests(session: AsyncSession, now: datetime, days: int) -
 async def trim_model_call_log(session: AsyncSession, now: datetime, days: int) -> int:
     cutoff = now - timedelta(days=days)
     result = await session.execute(delete(ModelCallLog).where(ModelCallLog.created_at < cutoff))
+    await session.commit()
+    return _count(result)
+
+
+async def purge_alerts(session: AsyncSession, now: datetime) -> int:
+    ended = select(Booking.booking_id).where(Booking.valid_to < now)
+    result = await session.execute(delete(Alert).where(Alert.booking_id.in_(ended)))
     await session.commit()
     return _count(result)

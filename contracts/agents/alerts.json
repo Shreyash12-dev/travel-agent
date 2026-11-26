@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://travel-agent.local/contracts/agents/alerts.json",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "$defs": {
     "Alert": {
       "additionalProperties": false,
-      "description": "Monitoring agent (Agent 9) output row, GET /v1/alerts.",
+      "description": "Monitoring agent (Agent 9) output row: GET /v1/alerts, POST /v1/alerts/{id}/read.",
       "properties": {
         "id": {
           "title": "Id",

@@ -25,7 +25,8 @@ from tests.plan_story import StoryOtp, stub_models
 
 TOKEN = "test-service-token-0123456789abcdef"
 SERVICE = {"X-Service-Token": TOKEN}
-CONTRACT = Path(__file__).resolve().parents[2] / "contracts" / "agents" / "alerts.json"
+CONTRACTS = Path(__file__).resolve().parents[2] / "contracts" / "agents"
+CONTRACT = CONTRACTS / "alerts.json"
 
 
 class FakePusher:
@@ -168,3 +169,52 @@ def test_another_users_alerts_are_404(setup: tuple[TestClient, Clock]) -> None:
     r = c.get("/v1/alerts", params={"booking_id": booking_id}, headers=other)
     assert r.status_code == 404
     assert c.get("/v1/alerts", params={"booking_id": booking_id}).status_code == 401
+
+
+# --------------------------------------------------------------------------- mark read (R16)
+
+
+def unread(c: TestClient, booking_id: str, user: dict[str, str]) -> list[dict[str, Any]]:
+    r = c.get("/v1/alerts", params={"booking_id": booking_id}, headers=user)
+    assert r.status_code == 200, r.text
+    alerts: list[dict[str, Any]] = r.json()["alerts"]
+    return alerts
+
+
+def test_a_read_alert_leaves_the_unread_list(setup: tuple[TestClient, Clock]) -> None:
+    c, clock = setup
+    user, booking_id = booked(c)
+    clock.now = START + timedelta(minutes=2)
+    assert booking_id in delay(c, 12).json()["booking_ids"]
+    (alert,) = unread(c, booking_id, user)
+
+    r = c.post(f"/v1/alerts/{alert['id']}/read", headers=user)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    schema = json.loads((CONTRACTS / "alert_read.json").read_text(encoding="utf-8"))
+    errors = [e.message for e in Draft202012Validator(schema).iter_errors(body)]
+    assert not errors, errors
+    assert body == alert | {"read": True}
+    assert unread(c, booking_id, user) == []
+    # a retried tap answers the same
+    assert c.post(f"/v1/alerts/{alert['id']}/read", headers=user).json() == body
+    # once read, the same delay may alert again (it is news again after a new event)
+    assert booking_id in delay(c, 12).json()["booking_ids"]
+    assert len(unread(c, booking_id, user)) == 1
+
+
+def test_only_the_owner_can_mark_an_alert_read(setup: tuple[TestClient, Clock]) -> None:
+    c, clock = setup
+    user, booking_id = booked(c)
+    clock.now = START + timedelta(minutes=2)
+    delay(c, 6)
+    (alert,) = unread(c, booking_id, user)
+    other = login(c)
+
+    r = c.post(f"/v1/alerts/{alert['id']}/read", headers=other)
+    assert r.status_code == 404 and r.json()["error"]["code"] == "not_found"
+    assert c.post(f"/v1/alerts/{alert['id']}/read").status_code == 401
+    assert c.post("/v1/alerts/2147483647/read", headers=user).status_code == 404  # no such id
+    assert c.post("/v1/alerts/0/read", headers=user).status_code == 422
+    assert c.post("/v1/alerts/abc/read", headers=user).status_code == 422
+    assert unread(c, booking_id, user)[0]["read"] is False  # untouched by the stranger

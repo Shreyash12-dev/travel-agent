@@ -16,7 +16,8 @@ values work for a local run).
 ```
 
 `ml-serving` on port 9000 is a placeholder. It answers every `/predict/<model>` with the
-backend's rule-based stubs. There are two ways to put your server in its place:
+backend's rule-based stubs, under the stubs' own `model_version`, so the backend still labels
+those answers as estimates (`crowd_is_estimate`, ...) and does not cache them. There are two ways to put your server in its place:
 
 - **Your server on your own machine (simplest).** Start it on port 9000. In `.env`, set
   `DOCKER_MODEL_BASE_URL=http://host.docker.internal:9000`. Then run `.\tasks.ps1 up`
@@ -50,7 +51,7 @@ names are `crowd`, `delay`, `eta`, `safety`, `lastmile`, `fare` and `rank`.
 | Version | every output carries `model_version`, e.g. `crowd-v0.2.0-lgbm` |
 | Speed | a batch of 30 items answers in 100–200 ms |
 | Time limit | the backend waits `MODEL_TIMEOUT_MS` (300 ms) for the **whole** call, then uses its stub |
-| Your fallback | if your trained model fails, answer with your rules version and set `model_version` to the rules name |
+| Your fallback | if your trained model fails, answer with your rules version and set `model_version` to the rules name. The backend treats an answer whose `model_version` is one of its stub versions (`crowd-v0.1.0-rules`, `safety-v0.1.0-osm-weights`, ...; `GET /v1/models/status` lists them as `stub_version`) as an estimate: it adds the `*_is_estimate` warning and never caches it |
 | Health | `GET /health` answers 200 (Docker checks it) |
 | Changes | never rename or remove a field. A change is a pull request on `contracts/` that both of us approve, with a version bump |
 
@@ -84,6 +85,7 @@ and rank last.
 |---|---|---|
 | 1. Approve | you | Update `registry.json` (the new version is `current`, the old one is `previous`). Copy the approved folder into `06_serving_bundle/`. |
 | 2. Copy | backend | `.\tasks.ps1 sync-models "G:\My Drive\TravelAI\06_serving_bundle"` (or the rclone remote `gdrive:TravelAI/06_serving_bundle`). This copies the bundle to `models_cache/`, prints the `registry.json` versions and runs the feature check. Then restart your server: `docker compose --profile ml restart ml-serving`. |
+| 2a. Flush the cache | backend | `sync-models` does it for you: it deletes the cached crowd and safety answers in Redis (`crowd:*`, `safety:*`), so no answer of the old version is served. If it prints "the model cache was not flushed" (Redis was down), run `.\tasks.ps1 flush-model-cache` once Redis is up. |
 | 2b. Features | both | `python scripts/check_features.py crowd`. Each feature is reported as **sent**, **derived**, **ml_side**, **contract_change** or **missing**. Agree on anything in the last two groups first. It also checks that `input_schema.json` and `output_schema.json` match `contracts/models/`. |
 | 2c. Contracts | both | If the contract has to change: a pull request on `contracts/models/`, then `.\tasks.ps1 dtest` (the contract tests run the stubs and the endpoint against the schemas). |
 | 3. Compare | both | `python scripts/compare_models.py crowd crowd_cases_1000.json` with your 1,000 test cases (format in section 8). It prints your Document 1 metrics for the stub and your model on the same inputs. |
@@ -106,6 +108,15 @@ group by 1, 2;
   `USE_STUB_CROWD=true`), then run `.\tasks.ps1 up`. Nothing else changes.
 - **Back to the previous model files:** `.\tasks.ps1 sync-models models_cache\.previous`.
   Every sync keeps the old copy in `models_cache\.previous`. Then restart `ml-serving`.
+  Like every sync, this flushes `crowd:*` and `safety:*` in Redis (or run
+  `.\tasks.ps1 flush-model-cache` by hand).
+
+How the cache stays honest across a switch or a rollback: an answer is cached only when its
+`model_version` is not one of the backend's stub versions, and a cached answer is served only
+when its `model_version` equals the `current` version in `models_cache/registry.json` (when
+there is no `registry.json`: the version your server last answered with; a restarted backend
+serves nothing from the cache until your server has answered once). The flush is the second
+safety net and frees the memory.
 
 ## 6. p_on_time calibration
 

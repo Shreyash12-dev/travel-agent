@@ -8,10 +8,8 @@ queues FCM pushes (sent after the answer). Service token only (X-Service-Token),
 from __future__ import annotations
 
 import asyncio
-import json
 from datetime import datetime
-from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse
@@ -22,6 +20,7 @@ from app.api.deps import ClockDep, SessionDep, SettingsDep, require_service_toke
 from app.clients.push_client import push_all
 from app.core.config import MODEL_NAMES, Settings, get_settings
 from app.data import cache, db
+from app.data.registry import read_registry, version_in
 from app.schemas.common import IST
 from app.schemas.request import LiveEvent
 from app.schemas.response import LiveEventResult
@@ -61,19 +60,6 @@ class ModelsStatusOut(BaseModel):
     models: list[ModelStatus]
 
 
-def read_registry(path: str) -> dict[str, Any] | None:
-    """The ML person's registry.json ({model: {current, previous}}) if a copy exists locally."""
-    file = Path(path)
-    if not file.is_file():
-        return None
-    try:
-        # utf-8-sig: registry.json saved by Windows tools (PowerShell, Notepad) starts with a BOM
-        data: dict[str, Any] = json.loads(file.read_text(encoding="utf-8-sig"))
-        return data
-    except (OSError, ValueError):
-        return None
-
-
 @router.get("/health", response_model=HealthOut, responses={503: {"model": HealthOut}})
 async def health(
     request: Request, settings: Annotated[Settings, Depends(get_settings)]
@@ -102,10 +88,7 @@ def models_status(settings: Annotated[Settings, Depends(get_settings)]) -> Model
     models: list[ModelStatus] = []
     for name in MODEL_NAMES:
         uses_stub = settings.use_stub(name)
-        entry = (registry or {}).get(name) or {}
-        registry_version = entry.get("current") if isinstance(entry, dict) else None
-        if registry_version is not None and not str(registry_version).startswith(f"{name}-"):
-            registry_version = f"{name}-{registry_version}"  # registry stores "v0.1.0-rules"
+        registry_version = version_in(registry, name)  # registry stores "v0.1.0-rules"
         models.append(
             ModelStatus(
                 name=name,

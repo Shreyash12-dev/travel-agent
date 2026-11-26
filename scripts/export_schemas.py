@@ -21,8 +21,9 @@ from app.schemas import API_MODELS, CONTRACT_MODELS  # noqa: E402
 ALL_MODELS = {**CONTRACT_MODELS, **API_MODELS}
 
 OUT_DIR = ROOT / "contracts" / "agents"
-CONTRACT_VERSION = "1.4.0"  # 1.1.0 next_departures; 1.2.0 is_known; 1.3.0 voice_upload;
-# 1.4.0 config.privacy (DPDP consent note)
+CONTRACT_VERSION = "1.5.0"  # 1.1.0 next_departures; 1.2.0 is_known; 1.3.0 voice_upload;
+# 1.4.0 config.privacy (DPDP consent note); 1.5.0 alert_read (POST /v1/alerts/{id}/read),
+# device_token_request (PUT /v1/me/device-token), delete_me_response (DELETE /v1/me)
 
 
 def build_schema(name: str) -> dict[str, Any]:

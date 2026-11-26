@@ -59,7 +59,11 @@ def stub_models() -> ModelClient:
 
 
 class FakeMl:
-    """MODEL_BASE_URL stand-in: stub maths for every model except those in `broken` (HTTP 500)."""
+    """MODEL_BASE_URL stand-in: stub maths for every model except those in `broken` (HTTP 500).
+
+    Answers carry a trained model's version: under the stubs' own versions (what the `ml`
+    placeholder sends) the backend would rightly label every answer an estimate (B7).
+    """
 
     def __init__(self, broken: set[str]) -> None:
         self.broken = broken
@@ -70,8 +74,10 @@ class FakeMl:
         self.posts.append(model)
         if model in self.broken:
             return httpx.Response(500)
-        items = json.loads(request.content)["items"]
-        return httpx.Response(200, json={"items": STUBS[model](items)})
+        out = STUBS[model](json.loads(request.content)["items"])
+        for o in out:
+            o["model_version"] = f"{model}-v9.0.0-trained"
+        return httpx.Response(200, json={"items": out})
 
 
 def remote_models(fake: FakeMl) -> ModelClient:

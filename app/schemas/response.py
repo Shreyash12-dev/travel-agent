@@ -195,7 +195,7 @@ class VoiceUploadResponse(StrictModel):
 
 
 class Alert(StrictModel):
-    """Monitoring agent (Agent 9) output row, GET /v1/alerts."""
+    """Monitoring agent (Agent 9) output row: GET /v1/alerts, POST /v1/alerts/{id}/read."""
 
     id: int
     booking_id: str

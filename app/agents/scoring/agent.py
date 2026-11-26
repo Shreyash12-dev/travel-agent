@@ -99,7 +99,7 @@ async def _call(
         except Exception as exc:  # noqa: BLE001 - a broken model must not break scoring
             log.error("scoring: %s batch failed completely: %s", model, exc)
             return BatchAnswer(None, STUB_WARNING[model])
-        fresh, warning = result.items, result.warning if result.used_stub else None
+        fresh, warning = result.items, result.warning  # set only for a stub (estimate) answer
     answers = iter(fresh)
     return BatchAnswer([known[k] if k in known else next(answers) for k in keys], warning)
 

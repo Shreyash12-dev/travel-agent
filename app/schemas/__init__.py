@@ -44,7 +44,7 @@ from app.schemas.response import (
     WhatIfOption,
 )
 from app.schemas.scoring import Metrics, ScoredJourney
-from app.schemas.user import ConfigOut, PreferencesIn, PreferencesOut
+from app.schemas.user import ConfigOut, DeleteMeOut, DeviceTokenIn, PreferencesIn, PreferencesOut
 
 # The four agent contracts exported to contracts/agents/ (Backend Guide section 7).
 CONTRACT_MODELS: dict[str, type[StrictModel]] = {
@@ -68,6 +68,9 @@ API_MODELS: dict[str, type[StrictModel]] = {
     "places_suggest": PlacesSuggestResponse,
     "voice_upload": VoiceUploadResponse,
     "alerts": AlertsResponse,
+    "alert_read": Alert,  # POST /v1/alerts/{id}/read (1.5.0, R16)
+    "device_token_request": DeviceTokenIn,  # PUT /v1/me/device-token, answers 204 (1.5.0, C9)
+    "delete_me_response": DeleteMeOut,  # DELETE /v1/me (1.5.0, C9)
     "error_response": ErrorResponse,
 }
 
@@ -87,6 +90,8 @@ __all__ = [
     "Constraints",
     "Coordinates",
     "CrowdLevel",
+    "DeleteMeOut",
+    "DeviceTokenIn",
     "ErrorResponse",
     "FeedbackRequest",
     "FeedbackResponse",

@@ -26,19 +26,29 @@ returned exactly as it was stored, model_version included. Rules that keep the c
 - Only REAL model answers are cached. With USE_STUB_<MODEL>=true the cache is not used at all
   (a stub answers in microseconds; a cache could only make it slower), and a stub answer given
   as a fallback (server down, timeout, contract violation) is never stored.
+- A remote answer whose model_version is a stub's (STUB_VERSIONS: the `ml` placeholder serves
+  the stubs behind /predict; the ML server answers with its rules version when its model fails)
+  is a stub answer too: the result gets the stub's warning code (stub_version=True,
+  is_estimate) and those items are neither stored nor, if found, served.
 - Every entry says where it came from: {"source": "model", "model_version": ..., "output": ...}.
-  A read accepts only source "model", and once this process has seen the server answer with a
-  model_version, only entries of that same version. So switching a model from stub to real
-  can never serve a stub answer from the cache (none was ever written, and an entry claiming
-  another source is ignored), and a real model replaced by a newer version stops serving the
-  older version's entries as soon as the new one has answered once (until then they live at
-  most their 1 h / 6 h).
+  A read accepts only source "model", and only entries of the EXPECTED version: registry.json's
+  current version for that model (REGISTRY_PATH, re-read whenever the file changes, see
+  app/data/registry.py), else the version this process last saw the server answer with. With
+  neither (a fresh process and no registry), nothing is served: the first batch goes to the
+  model, and its answer sets the version. So switching a model from stub to real can never
+  serve a stub answer (none was ever written, and entries of another source or of a stub
+  version are ignored), and after a switch, a rollback or a restart an older version's
+  entries are never served: the synced registry.json names the new version at once, and
+  without a registry a restarted process trusts nothing until the server has answered.
+  scripts/sync_models.ps1 also flushes crowd:* and safety:* (scripts/flush_model_cache.py).
 - A Redis failure is a miss (ModelCache never raises and holds off after a failure), so the
   request runs exactly as without a cache. While the ML server is held as unreachable, cached
   answers are still served; only the misses fall back to the stub.
 - predict(..., cache="bypass") skips the cache for that call (Agent 6 scores single trips whose
   inputs are finer than the hourly key); cache="refresh" (the warm-up job) skips the read and
-  always stores.
+  always stores. min_ttl_s lengthens the stored entries' lifetime (never shortens it): the
+  warm-up passes the time left until the END of the hour it warms, so an entry written at
+  07:50 for 08:00-09:00 lives until 09:00 instead of expiring at 08:50 (B6).
 """
 
 from __future__ import annotations
@@ -59,7 +69,8 @@ from jsonschema import Draft202012Validator
 
 from app.core.config import MODEL_NAMES, Settings, get_settings
 from app.data.model_cache import MODEL_TTL_S, ModelCache, cache_key
-from app.stubs import STUBS
+from app.data.registry import current_version
+from app.stubs import MODEL_VERSIONS, STUBS
 from app.stubs._base import Items
 
 log = logging.getLogger(__name__)
@@ -83,6 +94,10 @@ STUB_WARNING: dict[str, str | None] = {
 UNREACHABLE_HOLD_S = 30.0  # after a connection failure: stubs only, no connection attempts
 _CONNECTION_FAILURES = (httpx.ConnectError, httpx.ConnectTimeout, TimeoutError)
 CACHE_SOURCE = "model"  # the only source ever written to, or accepted from, the cache
+# model_versions of the rule-based stubs. A remote answer carrying one of them (the `ml`
+# placeholder, or the ML server's own rules fallback, ML_HANDOVER section 2) is a stub answer:
+# it gets the estimate warning and is never cached, exactly like the in-process stub.
+STUB_VERSIONS = frozenset(MODEL_VERSIONS.values())
 
 CacheUse = Literal["use", "bypass", "refresh"]
 
@@ -127,6 +142,13 @@ class ModelResult:
     model_version: str | None = None
     warning: str | None = None
     cache_hits: int = 0  # items answered from Redis (no model call for them)
+    # the server answered, but (some items) under a stub's model_version (STUB_VERSIONS)
+    stub_version: bool = False
+
+    @property
+    def is_estimate(self) -> bool:
+        """A stub's rules answered: in process (used_stub) or behind /predict (stub_version)."""
+        return self.used_stub or self.stub_version
 
     @property
     def warnings(self) -> list[str]:
@@ -143,6 +165,7 @@ class ModelClient:
         use_stub: dict[str, bool] | None = None,
         transport: httpx.BaseTransport | None = None,
         cache: ModelCache | None = None,
+        registry_path: str | None = None,
     ) -> None:
         cfg = settings or get_settings()
         self.base_url = (base_url or cfg.model_base_url).rstrip("/")
@@ -163,6 +186,8 @@ class ModelClient:
         # last answered with per model; both shared by the views, like the hold above
         self.cache = cache
         self._live_versions: dict[str, str] = {}
+        # registry.json naming each model's current version ("" = none): the cache guard
+        self.registry_path = cfg.registry_path if registry_path is None else registry_path
         self.calls: list[ModelResult] = []  # feeds model_call_log once the DB layer exists
 
     # ------------------------------------------------------------------ lifecycle
@@ -205,7 +230,9 @@ class ModelClient:
         view.calls = []
         return view
 
-    def predict(self, model: str, items: Items, *, cache: CacheUse = "use") -> ModelResult:
+    def predict(
+        self, model: str, items: Items, *, cache: CacheUse = "use", min_ttl_s: int = 0
+    ) -> ModelResult:
         if model not in MODEL_NAMES:
             raise ValueError(f"unknown model {model!r}; expected one of {MODEL_NAMES}")
         started = time.perf_counter()
@@ -220,6 +247,7 @@ class ModelClient:
 
         fresh: Items = []
         used_stub = False
+        stub_version = False
         if todo and self.use_stub(model):
             fresh, used_stub = STUBS[model](todo), True
         elif todo:
@@ -230,8 +258,13 @@ class ModelClient:
                 log.warning("model %s failed, using stub: %s", model, error)
                 fresh, used_stub = STUBS[model](todo), True
             else:
+                stub_version = any(_is_stub_version(out) for out in fresh)
+                if stub_version:
+                    log.info("model %s answered with a stub version: estimate, not cached", model)
                 self._remember_version(model, fresh)
-                self._store(model, [k for n, k in enumerate(keys) if n not in hits], fresh)
+                self._store(
+                    model, [k for n, k in enumerate(keys) if n not in hits], fresh, min_ttl_s
+                )
 
         answers = iter(fresh)
         out = [hits[n] if n in hits else next(answers) for n in range(len(items))]
@@ -244,8 +277,9 @@ class ModelClient:
                 latency_ms=latency_ms,
                 error=error,
                 model_version=_version_of(out),
-                warning=STUB_WARNING[model] if used_stub else None,
+                warning=STUB_WARNING[model] if used_stub or stub_version else None,
                 cache_hits=len(hits),
+                stub_version=stub_version,
             )
         )
 
@@ -266,17 +300,19 @@ class ModelClient:
         wanted = [(n, k) for n, k in enumerate(keys) if k is not None]
         if not wanted or self.cache is None:
             return {}
+        expected = self.expected_version(model)
+        if expected is None:
+            return {}  # no version known yet (fresh process, no registry): trust no entry
         entries = self.cache.get_many([k for _, k in wanted])
-        live = self._live_versions.get(model)
         hits: dict[int, dict[str, Any]] = {}
         for (n, _), entry in zip(wanted, entries, strict=True):
             if entry is None or entry.get("source") != CACHE_SOURCE:
                 continue
             output = entry.get("output")
-            if not isinstance(output, dict):
-                continue
-            if live is not None and output.get("model_version") != live:
-                continue  # written by an older model version than the one now answering
+            if not isinstance(output, dict) or _is_stub_version(output):
+                continue  # a stub's answer is never served from the cache (written by an old build)
+            if output.get("model_version") != expected:
+                continue  # written by another model version (before a switch or rollback)
             hits[n] = output
         if hits:
             try:
@@ -286,21 +322,44 @@ class ModelClient:
                 return {}
         return hits
 
-    def _store(self, model: str, keys: list[str | None], outputs: Items) -> None:
+    def _store(
+        self, model: str, keys: list[str | None], outputs: Items, min_ttl_s: int = 0
+    ) -> None:
         ttl = MODEL_TTL_S.get(model, 0)
         if self.cache is None or ttl <= 0:
             return
+        ttl = max(ttl, min_ttl_s)  # section 5 lifetime, or longer for a warmed hour (B6)
         entries = [
             (key, _entry(out), ttl)
             for key, out in zip(keys, outputs, strict=True)
-            if key is not None
+            if key is not None and not _is_stub_version(out)  # stub answers are never cached
         ]
         self.cache.set_many(entries)
 
+    def expected_version(self, model: str) -> str | None:
+        """The only model_version the cache may serve for `model` (module docstring)."""
+        registered = current_version(self.registry_path, model) if self.registry_path else None
+        return registered or self._live_versions.get(model)
+
     def _remember_version(self, model: str, outputs: Items) -> None:
-        version = _version_of(outputs)
-        if version is not None:
-            self._live_versions[model] = version
+        version = next(
+            (str(o["model_version"]) for o in outputs if o.get("model_version") is not None
+             and not _is_stub_version(o)),
+            None,
+        )  # fmt: skip
+        if version is None:
+            return
+        if self._live_versions.get(model) != version:
+            registered = current_version(self.registry_path, model) if self.registry_path else None
+            if registered is not None and registered != version:
+                log.warning(
+                    "model %s answers as %s but registry.json says %s: its cache entries are "
+                    "not served until the two agree",
+                    model,
+                    version,
+                    registered,
+                )
+        self._live_versions[model] = version
 
     # ------------------------------------------------------------------ internals
     def _call_remote_within_deadline(self, model: str, items: Items) -> Items:
@@ -362,6 +421,10 @@ def _entry(output: dict[str, Any]) -> dict[str, Any]:
         "model_version": output.get("model_version"),
         "output": output,
     }
+
+
+def _is_stub_version(output: dict[str, Any]) -> bool:
+    return output.get("model_version") in STUB_VERSIONS
 
 
 def _version_of(items: Items) -> str | None:

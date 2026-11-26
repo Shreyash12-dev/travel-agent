@@ -244,6 +244,22 @@ def test_form_weights_sliders_then_saved_then_profile() -> None:
     assert parsed_from_form(after_sunset, Settings()).weights == NIGHT_WEIGHTS
 
 
+def test_form_saved_night_mode_applies_unless_the_request_switches_it_on() -> None:
+    on, off = UserDefaults(night_mode="on"), UserDefaults(night_mode="off")
+    assert parsed_from_form(form(), Settings(), on).weights == NIGHT_WEIGHTS  # 08:15, daylight
+    after_sunset = form(depart_after=ts("21:30"))
+    assert parsed_from_form(after_sunset, Settings(), off).weights == DEFAULT_WEIGHTS
+    assert parsed_from_form(after_sunset, Settings(), UserDefaults()).weights == NIGHT_WEIGHTS
+    # the app sends night_mode false when its toggle is off: not an override, the saved one counts
+    toggle_off = form(ui_overrides={"weights": None, "night_mode": False})
+    assert parsed_from_form(toggle_off, Settings(), on).weights == NIGHT_WEIGHTS
+    toggle_on = form(depart_after=ts("12:00"), ui_overrides={"night_mode": True})
+    assert parsed_from_form(toggle_on, Settings(), off).weights == NIGHT_WEIGHTS
+    # saved weights still beat any profile
+    mine = UserDefaults(weights=SAVED, night_mode="on")
+    assert parsed_from_form(form(), Settings(), mine).weights == SAVED
+
+
 def test_form_language_hint_and_depart_after_are_used() -> None:
     parsed = parsed_from_form(form(language_hint="mr", depart_after=ts("10:00")), Settings())
     assert parsed.language == "mr" and parsed.depart_after == dt("10:00")

@@ -24,6 +24,7 @@ from app.data.models import ModelCallLog
 from app.data.models import PlanRequest as PlanRequestRow
 from app.data.models import PlanResult as PlanResultRow
 from app.main import create_app
+from app.schemas.common import NIGHT_WEIGHTS
 from app.schemas.response import FinalResponse
 from tests.plan_story import NOW, SLIDERS, StoryOtp, plan_body_json, stub_models
 
@@ -135,6 +136,19 @@ def test_response_is_exactly_the_contract_serialisation(
     """The shape the app receives = FinalResponse dumped by alias with nulls (as the fixtures)."""
     data = plan(client, user[0], plan_body_json(new_id())).json()
     assert data == FinalResponse.model_validate(data).model_dump(mode="json", by_alias=True)
+
+
+def test_the_saved_night_mode_reaches_the_plan(client: TestClient) -> None:
+    """user_preferences.night_mode on: the night profile at 08:05, without the request asking."""
+    headers, _ = login(client)
+    r = client.put("/v1/me/preferences", json={"night_mode": "on"}, headers=headers)
+    assert r.status_code == 200, r.text
+    rid = new_id()
+    no_sliders = {"weights": None, "night_mode": False}  # what the app sends with its toggle off
+    assert plan(client, headers, plan_body_json(rid, ui_overrides=no_sliders)).status_code == 200
+    req, _, _ = rows(rid)
+    assert req is not None and req.parsed_request is not None
+    assert req.parsed_request["weights"] == NIGHT_WEIGHTS.model_dump()
 
 
 # --------------------------------------------------------------------------- safe retry

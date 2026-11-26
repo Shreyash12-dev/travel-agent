@@ -527,6 +527,20 @@ async def test_weights_follow_the_night_profile_after_sunset() -> None:
     assert result.parsed.weights == NIGHT_WEIGHTS
 
 
+async def test_saved_night_mode_picks_the_profile_for_typed_requests() -> None:
+    def llm() -> Any:
+        return FakeLLM(said("COEP", "Swargate"))
+
+    on = await parse("COEP to Swargate", llm(), defaults=UserDefaults(night_mode="on"))
+    assert on.parsed.weights == NIGHT_WEIGHTS  # 07:40, daylight
+    off = UserDefaults(night_mode="off")
+    late = await parse("COEP to Swargate", llm(), defaults=off, now="22:00")
+    assert late.parsed.weights == DEFAULT_WEIGHTS
+    switched = await parse("COEP to Swargate", llm(), defaults=off,
+                           ui_overrides={"weights": None, "night_mode": True})  # fmt: skip
+    assert switched.parsed.weights == NIGHT_WEIGHTS
+
+
 # --------------------------------------------------------------------------- evidence
 
 

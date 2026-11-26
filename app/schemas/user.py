@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
-
 from pydantic import Field
 
-from app.schemas.common import City, Language, StrictModel, Weights
-
-NightMode = Literal["auto", "on", "off"]
+from app.schemas.common import City, Language, NightMode, StrictModel, Weights
 
 
 class BBoxOut(StrictModel):
@@ -72,13 +68,22 @@ class PreferencesIn(StrictModel):
 
 
 class DeviceTokenIn(StrictModel):
-    """PUT /v1/me/device-token: the phone's FCM registration token (push alerts)."""
+    """PUT /v1/me/device-token: the phone's FCM registration token (push alerts).
 
-    token: str = Field(min_length=10, max_length=4096)
+    Answers 204 without a body. One device per user: a new token replaces the old one.
+    """
+
+    token: str = Field(min_length=10, max_length=4096, description="FCM registration token")
 
 
 class DeleteMeOut(StrictModel):
     """DELETE /v1/me: what was removed, per kind (rows, files, Redis sessions)."""
 
     deleted: bool = True
-    removed: dict[str, int]
+    removed: dict[str, int] = Field(
+        description=(
+            "How many were removed, per kind: bookings, alerts, trip_ratings, plan_requests, "
+            "plan_results, preferences, device_tokens (rows), voice_files (files), sessions "
+            "(refresh tokens revoked). Unknown kinds may be added later; show the total only."
+        )
+    )

@@ -16,6 +16,9 @@
 #                           latency of a batch of 30, timeout fallback)
 #   export-feedback         crowd_feedback / route_choices CSVs for yesterday (--days N, --date)
 #   push-feedback           rclone copy of exports/feedback to the ML person's Drive
+#   flush-model-cache       delete the cached crowd:* / safety:* answers in Redis (sync-models
+#                           does it on every switch and rollback; inside the api container when
+#                           it runs, else locally with REDIS_URL from .env)
 #
 # Docker tasks (everything runs in Linux containers, so Smart App Control is not involved):
 #   up         build and start api, worker, postgres, redis, otp; waits until all are healthy
@@ -38,7 +41,7 @@
 param(
     [ValidateSet("run", "worker", "jobs", "test", "test-live", "lint", "check", "schemas", "seed", "demo",
         "install", "migrate", "makemigration",
-        "sync-models", "check-features", "compare", "export-feedback", "push-feedback",
+        "sync-models", "check-features", "compare", "export-feedback", "push-feedback", "flush-model-cache",
         "up", "down", "logs", "dtest", "dlint", "dmigrate", "dseed", "ddemo")]
     [string]$Task = "check"
 )
@@ -103,6 +106,12 @@ switch ($Task) {
     "check-features"  { Invoke-Step "check_features" (@("scripts/check_features.py") + $Rest) }
     "compare"         { Invoke-Step "compare_models" (@("scripts/compare_models.py") + $Rest) }
     "export-feedback" { Invoke-Step "export_feedback" (@("scripts/export_feedback.py") + $Rest) }
+    "flush-model-cache" {
+        $running = $null
+        try { $running = docker compose ps --status running --quiet api 2>$null } catch { }
+        if ($running) { Invoke-InApi "flush_model_cache" (@("python", "scripts/flush_model_cache.py") + $Rest) }
+        else { Invoke-Step "flush_model_cache" (@("scripts/flush_model_cache.py") + $Rest) }
+    }
     "push-feedback" {
         # FEEDBACK_REMOTE: rclone remote + Drive folder (default gdrive:TravelAI/01_data/raw)
         $remote = if ($env:FEEDBACK_REMOTE) { $env:FEEDBACK_REMOTE } else { "gdrive:TravelAI/01_data/raw" }

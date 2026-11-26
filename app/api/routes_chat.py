@@ -22,7 +22,7 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Annotated
+from typing import Annotated, cast
 
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.exc import SQLAlchemyError
@@ -39,7 +39,7 @@ from app.clients.tts_client import TTSClient
 from app.core.errors import AppError
 from app.data.models import UserPreferences
 from app.data.plans import finished_response, save_plan
-from app.schemas.common import Language, Weights
+from app.schemas.common import Language, NightMode, Weights
 from app.schemas.request import PlanRequest, UserDefaults
 from app.schemas.response import FinalResponse
 
@@ -82,7 +82,8 @@ def _user_defaults(prefs: UserPreferences | None) -> UserDefaults | None:
     if prefs is None:
         return None
     weights = Weights.model_validate(prefs.weights) if prefs.weights else None
-    return UserDefaults(weights=weights, max_walk_m=prefs.max_walk_m)
+    night = cast(NightMode, prefs.night_mode)  # the column's check constraint: auto, on, off
+    return UserDefaults(weights=weights, max_walk_m=prefs.max_walk_m, night_mode=night)
 
 
 def public_url(base_url: str, url: str | None) -> str | None:

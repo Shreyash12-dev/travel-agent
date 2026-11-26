@@ -70,6 +70,7 @@ class CrowdLevel(StrEnum):
 FootpathQuality = Literal["good", "fair", "poor"]
 CrowdFeedbackLevel = Literal["Empty", "Seats", "Standing", "Packed"]
 ModelName = Literal["crowd", "delay", "eta", "safety", "lastmile", "fare", "rank"]
+NightMode = Literal["auto", "on", "off"]  # user_preferences.night_mode
 
 # Codes agreed in open item O5. Kept as plain strings in the contracts so a new code is additive;
 # these tuples are the documented lists.

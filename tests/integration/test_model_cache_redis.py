@@ -9,6 +9,7 @@ Each test skips when its service is not running.
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
@@ -24,7 +25,7 @@ from app.clients.model_client import ModelClient
 from app.clients.routing_client import RoutingClient
 from app.core.config import MODEL_NAMES, Settings
 from app.data import db
-from app.data.model_cache import CROWD_TTL_S, ModelCache, crowd_key
+from app.data.model_cache import CROWD_TTL_S, ModelCache, crowd_key, flush_model_answers
 from app.schemas.common import IST
 from app.schemas.request import PlanRequest
 from app.stubs import STUBS
@@ -32,6 +33,9 @@ from app.utils.polyline import decode_polyline, encode_polyline
 from tests.otp_fakes import HINJEWADI, SWARGATE, FakeOtp, plan_body, street_itinerary, ts
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import flush_model_cache  # noqa: E402
+
 OTP_FIXTURE = ROOT / "tests" / "fixtures" / "otp" / "plan_bus_hinjewadi_swargate.json"
 SETTINGS = Settings()
 TEST_DB = 15
@@ -82,6 +86,7 @@ def real_models(ml: FakeMl, cache: ModelCache | None) -> ModelClient:
         use_stub=dict.fromkeys(MODEL_NAMES, False),
         transport=httpx.MockTransport(ml),
         cache=cache,
+        registry_path="",  # no registry.json: the version the server answers with is trusted
     )
 
 
@@ -249,6 +254,8 @@ async def test_warm_up_fills_crowd_and_safety_for_the_busiest_stops(redis_db: re
     assert all(k.endswith(":08") for k in safety_keys)
     assert len(crowd_keys) == result.crowd["pune"]
     assert all(k.endswith(":08:weekday") for k in crowd_keys)
+    # B6: written "at 07:50" for 08:00-09:00, so they live 70 min, not 60
+    assert all(CROWD_TTL_S < cast(int, redis_db.ttl(k)) <= 70 * 60 for k in crowd_keys)
 
     # a request in that hour for one of the warmed (route, stop) pairs is a cache hit
     _, route, route_n, stop, stop_n, _, _ = crowd_keys[0].split(":")
@@ -276,3 +283,27 @@ async def test_warm_up_does_nothing_on_stubs(redis_db: redis.Redis) -> None:
         models.close()
         cache.close()
     assert result.total == 0 and redis_db.keys("*") == []
+
+
+# --------------------------------------------------------------------------- flush (B7)
+
+
+def test_flush_removes_only_crowd_and_safety_answers(redis_db: redis.Redis) -> None:
+    for n in range(1200):  # more than one UNLINK batch
+        redis_db.set(f"crowd:PUN:{n}:PUN:A:08:weekday", "{}")
+    redis_db.set("safety:PUN:A:22", "{}")
+    redis_db.set("weather:pune:2026-11-24T08", "{}")
+    redis_db.set("partial:r_1", "{}")
+    assert flush_model_answers(redis_db, ["safety"]) == {"safety": 1}
+    assert flush_model_cache.main(["--redis-url", cache_url()]) == 0
+    assert sorted(cast(list[str], redis_db.keys("*"))) == [
+        "partial:r_1",
+        "weather:pune:2026-11-24T08",
+    ]
+    with pytest.raises(ValueError, match="not cached"):
+        flush_model_answers(redis_db, ["weather"])
+
+
+def test_flush_says_so_when_redis_is_down(capsys: pytest.CaptureFixture[str]) -> None:
+    assert flush_model_cache.main(["--redis-url", "redis://127.0.0.1:6390/0"]) == 1
+    assert "flush failed" in capsys.readouterr().err

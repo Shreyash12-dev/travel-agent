@@ -16,11 +16,14 @@ from app.core.config import Settings
 from app.main import create_app
 from app.schemas import (
     API_MODELS,
+    Alert,
     AlertsResponse,
     BookingRequest,
     BookingResponse,
     BookingsListResponse,
     ConfigOut,
+    DeleteMeOut,
+    DeviceTokenIn,
     ErrorResponse,
     FeedbackRequest,
     FeedbackResponse,
@@ -57,6 +60,9 @@ FIXTURES: dict[str, tuple[type[StrictModel], str]] = {
     "places_suggest": (PlacesSuggestResponse, "places_suggest"),
     "voice_upload": (VoiceUploadResponse, "voice_upload"),
     "alerts": (AlertsResponse, "alerts"),
+    "alert_read": (Alert, "alert_read"),
+    "device_token_request": (DeviceTokenIn, "device_token_request"),
+    "delete_me_response": (DeleteMeOut, "delete_me_response"),
     "error_response": (ErrorResponse, "error_response"),
 }
 

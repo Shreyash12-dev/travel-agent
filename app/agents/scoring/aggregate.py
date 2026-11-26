@@ -53,6 +53,7 @@ from app.schemas.common import (
     CrowdLevel,
     FootpathQuality,
     Mode,
+    NightMode,
     Weights,
 )
 from app.schemas.journey import Journey, Leg, MileLeg
@@ -323,9 +324,22 @@ def accessibility(journey: Journey) -> Accessibility:
 # --------------------------------------------------------------------------- night mode
 
 
-def night_mode(city: City | str, when: datetime, override: bool = False) -> bool:
-    """Night mode: switched on by the user, or between sunset and sunrise in the city."""
-    return override or is_dark(city, when)
+def night_mode(
+    city: City | str, when: datetime, override: bool = False, saved: NightMode = "auto"
+) -> bool:
+    """Night mode for one request (it only picks the night weights profile, see weights_for).
+
+    override: ui_overrides.night_mode true switches it on for this request. Otherwise the saved
+    preference (user_preferences.night_mode) decides: on, off, or auto = between sunset and
+    sunrise in the city. The app sends night_mode false whenever its toggle is not on, so false
+    means "no override" (Backend Guide 10.3), never "off for this request".
+    The safety model always gets the real time of day, whatever this says.
+    """
+    if override or saved == "on":
+        return True
+    if saved == "off":
+        return False
+    return is_dark(city, when)
 
 
 def weights_for(user_weights: Weights | None, night: bool) -> Weights:

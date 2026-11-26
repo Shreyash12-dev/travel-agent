@@ -11,6 +11,11 @@ Per booking, in the booking user's language (users.language):
 An unread alert with the same message for the same booking is not repeated (a feed that pushes
 the same delay every minute makes one alert). Bookings from before migration 0004 have no journey
 copy and are skipped.
+
+The app marks an alert read with POST /v1/alerts/{id}/read (mark_read; own alerts only, another
+user's alert is 404 like a missing one), so GET /v1/alerts shrinks. Once the booking's ticket
+window has ended (valid_to), its alerts are of no use: the worker deletes them hourly
+(app/data/retention.py purge_alerts).
 """
 
 from __future__ import annotations
@@ -116,6 +121,33 @@ async def create_alerts(
     return created
 
 
+def to_out(a: Alert) -> AlertOut:
+    return AlertOut(
+        id=a.id,
+        booking_id=a.booking_id,
+        type=a.type,
+        message=a.message,
+        suggested_action=a.suggested_action,
+        read=a.read,
+        created_at=a.created_at,
+    )
+
+
+async def mark_read(session: AsyncSession, alert_id: int, user_id: str) -> AlertOut:
+    """POST /v1/alerts/{id}/read: the alert, now read (again: no change). Not the user's: 404."""
+    alert = await session.scalar(
+        select(Alert)
+        .join(Booking, Booking.booking_id == Alert.booking_id)
+        .where(Alert.id == alert_id, Booking.user_id == user_id)
+    )
+    if alert is None:
+        raise NotFoundError("No alert with this id.")
+    if not alert.read:
+        alert.read = True
+        await session.commit()
+    return to_out(alert)
+
+
 async def unread_alerts(session: AsyncSession, booking_id: str, user_id: str) -> list[AlertOut]:
     """GET /v1/alerts: the booking's unread alerts, oldest first. Another user's booking is 404."""
     booking = await session.get(Booking, booking_id)
@@ -126,15 +158,4 @@ async def unread_alerts(session: AsyncSession, booking_id: str, user_id: str) ->
         .where(Alert.booking_id == booking_id, Alert.read.is_(False))
         .order_by(Alert.created_at, Alert.id)
     )
-    return [
-        AlertOut(
-            id=a.id,
-            booking_id=a.booking_id,
-            type=a.type,
-            message=a.message,
-            suggested_action=a.suggested_action,
-            read=a.read,
-            created_at=a.created_at,
-        )
-        for a in rows
-    ]
+    return [to_out(a) for a in rows]

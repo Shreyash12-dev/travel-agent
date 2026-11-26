@@ -22,14 +22,16 @@ def test_the_schedule() -> None:
     jobs = {job.name: job for job in worker.WorkerSettings.cron_jobs}
     assert set(jobs) == {"cron:delete_voice_files", "cron:purge_plan_results",
                          "cron:purge_plan_requests", "cron:trim_model_call_log",
-                         "cron:warm_model_cache", "cron:export_feedback"}  # fmt: skip
+                         "cron:purge_alerts", "cron:warm_model_cache",
+                         "cron:export_feedback"}  # fmt: skip
     warm = jobs["cron:warm_model_cache"]
     assert warm.minute == 50 and warm.run_at_startup is False
     assert isinstance(warm.hour, set)
     assert {7, 8, 9, 16, 17, 18, 19} <= warm.hour  # :50 before each Pune peak hour
-    hourly = (jobs["cron:delete_voice_files"], jobs["cron:purge_plan_results"])
+    hourly = (jobs["cron:delete_voice_files"], jobs["cron:purge_plan_results"],
+              jobs["cron:purge_alerts"])  # fmt: skip
     timing = [(j.minute, j.hour, j.run_at_startup) for j in hourly]
-    assert timing == [(5, None, True), (10, None, True)]
+    assert timing == [(5, None, True), (10, None, True), (15, None, True)]
     daily = (jobs["cron:purge_plan_requests"], jobs["cron:trim_model_call_log"])
     assert [(j.hour, j.minute) for j in daily] == [(3, 15), (3, 30)]
     export = jobs["cron:export_feedback"]  # yesterday's file, once the IST day is complete

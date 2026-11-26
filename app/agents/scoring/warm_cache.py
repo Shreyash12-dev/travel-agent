@@ -18,7 +18,9 @@ What one run does, per city whose next hour is a peak hour there:
    pattern (the one with the most trips that boards at the stop), as the planner gets them.
 3. Safety items for those stops at the start of the hour.
 4. Both batches through ModelClient.predict(..., cache="refresh"): the model always answers
-   and every real answer is stored under the section 5 key (crowd 1 h, safety 6 h).
+   and every real answer is stored under the section 5 key (crowd 1 h, safety 6 h), but never
+   shorter than until the END of the warmed hour (entry_ttl_s): a crowd entry written at 07:50
+   for 08:00-09:00 lives 70 min, so the last 10 minutes of the peak hour are covered too (B6).
 
 Nothing is warmed while a model runs on its stub (stub answers are never cached) or without a
 cache. Failures (OTP, database, model) are logged and only shrink what gets warmed.
@@ -81,6 +83,11 @@ def peak_hours(city: City | str) -> set[int]:
 def cron_hours() -> set[int]:
     """Hours at which the job runs (at :50): one hour before each peak hour of any city."""
     return {(h - 1) % 24 for city in City for h in peak_hours(city)}
+
+
+def entry_ttl_s(now: datetime, hour: datetime) -> int:
+    """Seconds from `now` until the end of the warmed `hour` (its start + 1 h); 0 if past."""
+    return max(0, int((hour + timedelta(hours=1) - now).total_seconds()))
 
 
 def next_hour(now: datetime) -> datetime:
@@ -226,6 +233,7 @@ async def run(
         return result
 
     hour = next_hour(now)
+    min_ttl_s = entry_ttl_s(now, hour)
     for city in cities:
         if hour.hour not in peak_hours(city):
             continue
@@ -240,8 +248,10 @@ async def run(
 
         if warm_safety:
             items = safety_items(city, hour, stop_ids)
-            answer = await asyncio.to_thread(models.predict, "safety", items, cache="refresh")
-            result.safety[city.value] = 0 if answer.used_stub else len(items)
+            answer = await asyncio.to_thread(
+                models.predict, "safety", items, cache="refresh", min_ttl_s=min_ttl_s
+            )
+            result.safety[city.value] = 0 if answer.is_estimate else len(items)
 
         if warm_crowd:
             gaps = await hourly_gaps(session, boardings, day_type)
@@ -261,8 +271,10 @@ async def run(
             items = crowd_items(
                 city, hour, boardings, gaps, positions(patterns, boardings), bus_types, day
             )
-            answer = await asyncio.to_thread(models.predict, "crowd", items, cache="refresh")
-            result.crowd[city.value] = 0 if answer.used_stub else len(items)
+            answer = await asyncio.to_thread(
+                models.predict, "crowd", items, cache="refresh", min_ttl_s=min_ttl_s
+            )
+            result.crowd[city.value] = 0 if answer.is_estimate else len(items)
 
     log.info(
         "warm cache hour=%s crowd=%s safety=%s",

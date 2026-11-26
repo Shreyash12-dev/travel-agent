@@ -12,7 +12,11 @@
 #      metrics.json, feature_list.json, input_schema.json and output_schema.json.
 #   3. Moves the current models_cache content to models_cache\.previous (one step of rollback;
 #      README.md stays), then copies the bundle in.
-#   4. Prints registry.json (current / previous per model) and runs scripts/check_features.py --all.
+#   4. Flushes the cached crowd and safety answers in Redis (crowd:*, safety:*), so no answer of
+#      the replaced version is served: scripts/flush_model_cache.py, inside the api container when
+#      it runs, else with the local python and REDIS_URL from .env (B7). A failed flush is only
+#      a warning: the cache already refuses entries whose version differs from registry.json.
+#   5. Prints registry.json (current / previous per model) and runs scripts/check_features.py --all.
 # Model files never go in Git (models_cache/ is git-ignored). After a sync, restart the ML
 # server (docker compose --profile ml restart ml-serving) so it loads the new files.
 # Undo the last sync: .\scripts\sync_models.ps1 models_cache\.previous
@@ -46,6 +50,32 @@ function Show-Registry([string]$Folder) {
         }
     }
     $rows | Format-Table -AutoSize | Out-String | Write-Host
+}
+
+function Clear-ModelCache {
+    # crowd:* and safety:* hold answers of the version just replaced (switch or rollback)
+    Write-Host ">> flushing cached crowd and safety answers (crowd:*, safety:*)" -ForegroundColor Cyan
+    $ErrorActionPreference = "Continue"
+    $flushed = $false
+    if (Get-Command docker -ErrorAction SilentlyContinue) {
+        Push-Location $Root
+        $running = docker compose ps --status running --quiet api 2>$null
+        if ($LASTEXITCODE -eq 0 -and $running) {
+            docker compose exec -T api python scripts/flush_model_cache.py
+            $flushed = $LASTEXITCODE -eq 0
+        }
+        Pop-Location
+    }
+    if (-not $flushed) {
+        $py = Join-Path $Root ".venv\Scripts\python.exe"
+        if (-not (Test-Path $py)) { $py = "python" }
+        & $py (Join-Path $Root "scriptslush_model_cache.py")
+        $flushed = $LASTEXITCODE -eq 0
+    }
+    $ErrorActionPreference = "Stop"
+    if (-not $flushed) {
+        Write-Host "WARNING: the model cache was not flushed (Redis not reachable). Run .	asks.ps1 flush-model-cache once Redis is up." -ForegroundColor Yellow
+    }
 }
 
 function Test-Bundle([string]$Folder) {
@@ -119,6 +149,7 @@ finally {
     if ($staging -and (Test-Path $staging)) { Remove-Item -Recurse -Force $staging -Confirm:$false }
 }
 
+Clear-ModelCache
 Show-Registry $Cache
 
 if (-not (Test-Path (Join-Path $Cache "registry.json"))) {
@@ -137,5 +168,6 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host ""
 Write-Host "Next: docker compose --profile ml restart ml-serving, then compare each model:" -ForegroundColor Cyan
 Write-Host "  python scripts/compare_models.py <model> <test_cases.json>   (docs/ML_HANDOVER.md)"
+Write-Host "Answers the old server still gives before the restart carry the old version: never served from the cache."
 
 exit 0

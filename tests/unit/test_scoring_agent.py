@@ -82,10 +82,15 @@ def stub_models(**use_stub: bool) -> ModelClient:
 
 
 class FakeMl:
-    """MODEL_BASE_URL stand-in: answers with the stub maths, or fails; counts every POST."""
+    """MODEL_BASE_URL stand-in: answers with the stub maths, or fails; counts every POST.
 
-    def __init__(self, status: int = 200) -> None:
+    real=True relabels the answers with a trained model's version; real=False keeps the stubs'
+    versions, which is what the `ml` placeholder (deploy/ml_placeholder.py) sends.
+    """
+
+    def __init__(self, status: int = 200, *, real: bool = True) -> None:
         self.status = status
+        self.real = real
         self.posts: list[tuple[str, int]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -94,7 +99,11 @@ class FakeMl:
         self.posts.append((model, len(items)))
         if self.status != 200:
             return httpx.Response(self.status)
-        return httpx.Response(200, json={"items": STUBS[model](items)})
+        out = STUBS[model](items)
+        if self.real:
+            for o in out:
+                o["model_version"] = f"{model}-v9.0.0-trained"
+        return httpx.Response(200, json={"items": out})
 
 
 def remote_models(fake: FakeMl) -> ModelClient:
@@ -239,6 +248,23 @@ async def test_a_metro_journey_alone_still_says_crowd_is_an_estimate() -> None:
     assert warnings == ["crowd_is_estimate"]  # the rule table answered
 
 
+async def test_placeholder_answers_count_as_stub_answers() -> None:
+    """B7: the `ml` placeholder serves the stubs over HTTP; their answers are still estimates."""
+    fake = FakeMl(real=False)
+    warnings: list[str] = []
+    await run(ALL, parsed_request("07:55"), models=remote_models(fake), warnings=warnings)
+    assert {model for model, _ in fake.posts} >= {"crowd", "delay", "safety", "fare"}
+    assert {"crowd_is_estimate", "delay_is_estimate", "safety_is_estimate",
+            "fare_is_estimate"} <= set(warnings)  # fmt: skip
+
+
+async def test_a_trained_models_answers_carry_no_estimate_code() -> None:
+    warnings: list[str] = []
+    await run(ALL, parsed_request("07:55"), models=remote_models(FakeMl()), warnings=warnings)
+    # (crowd_is_estimate stays for the metro journey: the rail rule table answers it)
+    assert not {"delay_is_estimate", "safety_is_estimate", "fare_is_estimate"} & set(warnings)
+
+
 async def test_models_down_fall_back_to_stubs_and_keep_every_journey() -> None:
     fake = FakeMl(status=503)
     warnings: list[str] = []
@@ -293,7 +319,7 @@ async def test_run_reuses_transit_answers_and_asks_only_for_new_items() -> None:
     # the auto variant rides the same bus: same crowd item; its later arrival changes the
     # journey slack, so its delay item is new
     request = parsed_request("07:55", arrive_by="09:30")
-    fake = FakeMl()
+    fake = FakeMl(real=False)  # stub versions, so the result equals a stubs-only run
     models = remote_models(fake)
     transit = await score_transit([bus_journey()], request, models=models)
     fake.posts.clear()

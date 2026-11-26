@@ -287,6 +287,16 @@ def test_night_mode_after_sunset_or_when_switched_on(
     assert agg.night_mode("pune", datetime.fromisoformat(when).astimezone(IST), override) is night
 
 
+@pytest.mark.parametrize(
+    ("hm", "override", "saved", "night"),
+    [("12:00", False, "on", True), ("21:30", False, "off", False), ("21:30", False, "auto", True),
+     ("12:00", False, "auto", False), ("12:00", True, "off", True)],  # the request's true wins
+)  # fmt: skip
+def test_saved_night_mode_on_off_auto(hm: str, override: bool, saved: str, night: bool) -> None:
+    when = datetime.fromisoformat(f"2026-11-14T{hm}:00+05:30")
+    assert agg.night_mode("pune", when, override, saved) is night  # type: ignore[arg-type]
+
+
 def test_night_profile_only_without_user_weights() -> None:
     mine = Weights(time=0.5, cost=0.1, safety=0.1, crowd=0.1, walk=0.1, on_time=0.1)
     assert agg.weights_for(None, night=True) == NIGHT_WEIGHTS

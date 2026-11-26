@@ -43,11 +43,37 @@ with Rs 100, must reach COEP by 09:00 and does not want to walk much.
 | PUT /v1/me/preferences | request (partial) | `api/preferences_update.json` | `preferences_update.json` |
 | GET /v1/places/suggest | response | `api/places_suggest.json` | `places_suggest.json` |
 | GET /v1/alerts?booking_id= | response | `api/alerts.json` | `alerts.json` |
+| POST /v1/alerts/{id}/read | response (no request body) | `api/alert_read.json` | `alert_read.json` |
+| PUT /v1/me/device-token | request (answers 204, no body) | `api/device_token_request.json` | `device_token_request.json` |
+| DELETE /v1/me | response ("Delete my data") | `api/delete_me_response.json` | `delete_me_response.json` |
 | any endpoint, HTTP 4xx/5xx | error body | `api/error_response.json` | `error_response.json` |
 
 Auth responses (`/v1/auth/otp/request`, `/v1/auth/otp/verify`, `/v1/auth/refresh`) are small and
 documented by the live OpenAPI page at `/docs`; with `DEMO_MODE=true` the OTP `123456` logs in any
 phone number.
+
+**Alerts can be marked read** (since 2026-11-26, contract 1.5.0). When the user has seen an
+alert (opened the trip screen banner, tapped the push), send `POST /v1/alerts/{id}/read` with the
+Bearer token and no body. It answers the alert with `read: true` (`alert_read.json`), and the
+alert no longer appears in `GET /v1/alerts`. Sending it twice is fine (same answer). An alert of
+another user's booking, or an id that does not exist, answers `404 not_found`. Alerts are
+deleted by the server once the booking's ticket window (`valid_to`) has ended, so do not keep
+alert ids beyond the trip. A read alert can come back as a new alert (new id) if the same delay
+is reported again later.
+
+**Night mode** (since 2026-11-26): `ui_overrides.night_mode: true` turns the night profile on for
+that request. `false` (or leaving it out) means "no override": the saved preference from
+`PUT /v1/me/preferences` decides, so `on` always uses the night profile, `off` never does, and
+`auto` uses it after sunset. Night mode only changes the default weights; sliders or saved weights
+still win.
+
+**PUT /v1/me/device-token** (push alerts): send `{"token": "<FCM registration token>"}` after
+login and whenever Firebase gives the phone a new token. One device per user: the latest token
+wins. Answers `204` with no body.
+
+**DELETE /v1/me** ("Delete my data", DPDP): answers `{"deleted": true, "removed": {...}}` with
+a count per kind. Show a confirmation, not the numbers. After it, every token of that user
+answers `401`: go back to the login screen.
 
 **POST /v1/feedback needs the Bearer token** (since 2026-11-15; `401` without it) and allows
 20 calls per hour per user (`429` with `error.code` `rate_limited`, the `error_response.json`

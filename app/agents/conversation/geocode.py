@@ -157,7 +157,8 @@ async def resolve(
         try:
             hits = await search(query, city, near.lat if near else None, near.lon if near else None)
         except Exception as exc:  # noqa: BLE001 - a broken gazetteer means "not found"
-            log.warning("conversation: gazetteer search failed for %r: %s", query, exc)
+            # the place text itself stays out of the log (privacy, STATUS R2): only its length
+            log.warning("conversation: gazetteer search failed (%d chars): %s", len(query), exc)
     chosen, question = _pick(hits, lang)
     if chosen is not None:
         place = Place(name=chosen.name(lang), lat=chosen.lat, lon=chosen.lon)
@@ -169,7 +170,7 @@ async def resolve(
         try:
             results = await geocode(query, city)
         except Exception as exc:  # noqa: BLE001
-            log.warning("conversation: geocoder failed for %r: %s", query, exc)
+            log.warning("conversation: geocoder failed (%d chars): %s", len(query), exc)
             results = []
         if results:
             first = results[0]

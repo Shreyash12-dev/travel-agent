@@ -194,6 +194,32 @@ class ModelCache:
         )
 
 
+def flush_model_answers(
+    client: redis.Redis, models: Sequence[str] = tuple(MODEL_TTL_S)
+) -> dict[str, int]:
+    """Delete every cached answer of `models` (crowd:*, safety:*); {model: keys deleted}.
+
+    Run on a model switch or rollback (scripts/flush_model_cache.py, called by
+    scripts/sync_models.ps1). Weather and every other key stay. Unlike ModelCache this RAISES on
+    a Redis error: the operator must know the flush did not happen. SCAN, so Redis is never
+    blocked; UNLINK in batches of 500.
+    """
+    deleted: dict[str, int] = {}
+    for model in models:
+        if model not in MODEL_TTL_S:
+            raise ValueError(f"{model!r} is not cached; cached models: {sorted(MODEL_TTL_S)}")
+        count, batch = 0, []
+        for key in client.scan_iter(match=f"{model}:*", count=500):
+            batch.append(key)
+            if len(batch) >= 500:
+                count += int(client.unlink(*batch))  # type: ignore[arg-type]  # sync client
+                batch = []
+        if batch:
+            count += int(client.unlink(*batch))  # type: ignore[arg-type]
+        deleted[model] = count
+    return deleted
+
+
 def make_model_cache(settings: Settings) -> ModelCache | None:
     """The app's or worker's cache; None when MODEL_CACHE_ENABLED=false."""
     if not settings.model_cache_enabled:

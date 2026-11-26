@@ -14,6 +14,7 @@ from app.schemas.common import (
     IstDatetime,
     Language,
     Metres,
+    NightMode,
     Place,
     PrefixedId,
     Probability,
@@ -64,10 +65,15 @@ class PlanRequest(StrictModel):
 
 
 class UserDefaults(StrictModel):
-    """Saved preferences handed to the Conversation agent."""
+    """Saved preferences (user_preferences) handed to the Conversation agent and the form path."""
 
     weights: Weights | None = None
     max_walk_m: Metres | None = None
+    night_mode: NightMode = Field(
+        default="auto",
+        description="saved switch: on, off, or auto (after sunset); ui_overrides.night_mode true "
+        "still turns night mode on for one request",
+    )
 
 
 class ParsedRequest(StrictModel):

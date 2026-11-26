@@ -14,11 +14,12 @@ from pydantic import BaseModel
 from app.core.config import MODEL_NAMES, Settings
 from app.core.errors import AppError, NotFoundError, error_body, register_error_handlers
 from app.core.logging import (
+    PrivacyFilter,
     RequestIdFilter,
     RequestIdMiddleware,
-    RoundCoordinatesFilter,
     bind_request_id,
     current_request_id,
+    hide_search_text,
     request_id_var,
     round_coordinates,
     setup_logging,
@@ -107,9 +108,9 @@ def test_coordinates_in_log_lines_are_rounded_to_3_decimals() -> None:
          200),
         None,
     )  # fmt: skip
-    assert RoundCoordinatesFilter().filter(record) is True
+    assert PrivacyFilter().filter(record) is True
     assert record.getMessage() == (
-        '127.0.0.1:5000 - "GET /v1/places/suggest?q=dagdu&lat=18.591&lon=73.739 HTTP/1.1" 200'
+        '127.0.0.1:5000 - "GET /v1/places/suggest?q=<5 chars>&lat=18.591&lon=73.739 HTTP/1.1" 200'
     )
     assert round_coordinates('origin {"lat": 18.59131, "lon": -73.73889}') == (
         'origin {"lat": 18.591, "lon": -73.739}'
@@ -121,10 +122,36 @@ def test_coordinates_in_log_lines_are_rounded_to_3_decimals() -> None:
     assert round_coordinates("latency_ms=1234 slack=18.1234") == "latency_ms=1234 slack=18.1234"
 
 
+def test_place_search_text_is_logged_only_as_its_length() -> None:
+    """R2: q= in any URL of any log line (access log, httpx's geocoder request, errors)."""
+    marathi = "%E0%A4%A6%E0%A4%97%E0%A4%A1%E0%A5%82"  # "दगडू", URL-encoded: 4 characters
+    assert hide_search_text(f"/v1/places/suggest?q={marathi}&lang=mr") == (
+        "/v1/places/suggest?q=<4 chars>&lang=mr"
+    )
+    nominatim = 'HTTP Request: GET https://geo.test/search?format=jsonv2&q=Shaniwar+Wada "200 OK"'
+    assert hide_search_text(nominatim) == (
+        'HTTP Request: GET https://geo.test/search?format=jsonv2&q=<13 chars> "200 OK"'
+    )
+    assert (
+        hide_search_text("/v1/places/suggest?q=&lang=en")
+        == "/v1/places/suggest?q=<0 chars>&lang=en"
+    )
+    untouched = "freq=5 faq=1 seq=3 request_id=r_1 ?query=x"
+    assert hide_search_text(untouched) == untouched
+
+    record = logging.LogRecord("httpx", logging.INFO, __file__, 1, "HTTP Request: GET %s",
+                               ("https://geo.test/search?q=Koregaon+Park&lat=18.5362123",),
+                               None)  # fmt: skip
+    PrivacyFilter().filter(record)
+    assert (
+        record.getMessage() == "HTTP Request: GET https://geo.test/search?q=<13 chars>&lat=18.536"
+    )
+
+
 def test_setup_logging_installs_both_filters_on_the_root_handler() -> None:
     setup_logging("INFO")
     handler = next(h for h in logging.getLogger().handlers if getattr(h, "_travel_agent", False))
-    assert {type(f) for f in handler.filters} == {RequestIdFilter, RoundCoordinatesFilter}
+    assert {type(f) for f in handler.filters} == {RequestIdFilter, PrivacyFilter}
     assert logging.getLogger("uvicorn.access").propagate is True  # the access log goes through it
 
 

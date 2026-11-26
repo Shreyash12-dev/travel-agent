@@ -291,7 +291,9 @@ async def run(
         return ConversationResult(parsed, warnings, llm_used, llm_ms, dropped, key)
 
     if extraction is None:  # nothing usable at all: one simple question; sliders still apply
-        night = night_mode(home_city or City.pune, now, request.ui_overrides.night_mode)
+        night = night_mode(
+            home_city or City.pune, now, request.ui_overrides.night_mode, defaults.night_mode
+        )
         weights = choose_weights(
             Extraction().preferences,
             sliders=request.ui_overrides.weights,
@@ -326,7 +328,9 @@ async def run(
         extraction.preferences,
         sliders=request.ui_overrides.weights,
         saved=defaults.weights,
-        night=night_mode(night_city, checked.depart_after, request.ui_overrides.night_mode),
+        night=night_mode(
+            night_city, checked.depart_after, request.ui_overrides.night_mode, defaults.night_mode
+        ),
     )
     base = extraction.confidence if llm_used else NO_LLM_CONFIDENCE
     quality = min(
