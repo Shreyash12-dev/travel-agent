@@ -3,6 +3,9 @@
 FastAPI + 9 agents + LangGraph orchestrator for Pune, Mumbai and Nashik (Pune first).
 Guides live in `docs/`; `docs/Backend_Guide_AI_Multimodal_Travel_Decision_Agent.md` is the source of truth.
 
+**Integrating the frontend, ML models or real data?** Start with the
+[integration guide](docs/INTEGRATION_GUIDE.md): setup, endpoints, auth, team rules and troubleshooting.
+
 The backend runs in two ways:
 
 - **Docker (recommended):** everything runs in Linux containers. Use this on a fresh machine, for
