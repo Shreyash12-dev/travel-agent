@@ -23,12 +23,12 @@ from app.agents.decision.explain import check_text, word
 from app.clients.llm_client import GeminiClient, LLMError, make_llm_client
 from app.clients.service_errors import ServiceError
 from app.clients.tts_client import GTTSClient, Speech
-from app.core.config import Settings
 from tests.live import busy_reason, skip_message
 from tests.otp_fakes import dt
+from tests.settings_env import developer_settings
 from tests.unit.test_decision import ALL, decide, request
 
-SETTINGS = Settings()
+SETTINGS = developer_settings()  # the real LLM_API_KEY and model from .env
 
 pytestmark = [
     pytest.mark.live,

@@ -27,7 +27,7 @@ from app.core.security import (
 from app.main import create_app
 from app.schemas.common import IST
 
-SETTINGS = Settings()  # reads .env: docker services, DEMO_MODE=true, DEMO_OTP=123456
+SETTINGS = Settings()  # defaults (demo mode, OTP 123456) + this machine's services
 FAST_SETTINGS = Settings(
     _env_file=None, demo_mode=True, demo_otp="123456", jwt_secret="test-secret-" + "x" * 32
 )

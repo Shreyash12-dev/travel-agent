@@ -75,7 +75,6 @@ def test_models_status_lists_every_model_with_flags(client: TestClient) -> None:
     r = client.get("/v1/models/status")
     assert r.status_code == 200
     body = r.json()
-    # the configured URL (MODEL_BASE_URL may be set in the environment, e.g. in Docker)
     assert body["model_base_url"] == Settings(_env_file=None).model_base_url
     assert body["timeout_ms"] == 300
     names = [m["name"] for m in body["models"]]
@@ -151,7 +150,7 @@ def test_cors_allows_the_app_origin(client: TestClient) -> None:
 
 
 def test_health_against_local_docker_if_running() -> None:
-    with make_client(Settings()) as c:  # Settings() reads .env: the docker services
+    with make_client(Settings()) as c:  # this machine's services (tests/settings_env.py)
         r = c.get("/health")
     if r.status_code == 503:
         pytest.skip(f"docker services not reachable: {r.json()['checks']}")

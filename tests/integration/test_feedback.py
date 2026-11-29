@@ -23,7 +23,7 @@ from app.data.models import Booking, CrowdFeedback, TripRating, User
 from app.main import create_app
 from app.schemas.common import IST
 
-SETTINGS = Settings()  # reads .env: the docker services
+SETTINGS = Settings()  # defaults + this machine's services (tests/settings_env.py)
 
 VALID_TAP: dict[str, Any] = {
     "route_id": "PUN:125",

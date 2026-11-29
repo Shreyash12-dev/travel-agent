@@ -28,7 +28,7 @@ from app.data.models import Booking, RouteChoice
 from app.main import create_app
 from tests.plan_story import NOW, SLIDERS, StoryOtp, plan_body_json, stub_models
 
-SETTINGS = Settings()  # reads .env: the docker services
+SETTINGS = Settings()  # defaults + this machine's services (tests/settings_env.py)
 CONTRACTS = Path(__file__).resolve().parents[2] / "contracts" / "agents"
 START = datetime.fromisoformat(NOW)
 
